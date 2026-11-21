@@ -1,5 +1,4 @@
 module liserveto;
-#ifdef LITO_FEAT_WEBSOCKET
 import :websocket;
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -192,4 +191,3 @@ auto WebSocketUpgrade::open_socket(UpgradedStream                     stream,
     return Ok(WebSocket(rstd::move(driver).unwrap(), rstd::move(cleanup)));
 }
 } // namespace liserveto
-#endif

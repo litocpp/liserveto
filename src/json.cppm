@@ -1,5 +1,3 @@
-module;
-#ifdef LITO_FEAT_JSON
 export module liserveto:json;
 export import :endpoint;
 export import rstd.json;
@@ -29,4 +27,3 @@ auto json_response(const rstd::json::Value& value) -> Response {
     return response;
 }
 } // namespace liserveto
-#endif

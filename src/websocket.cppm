@@ -1,6 +1,4 @@
-module;
 export module liserveto:websocket;
-#ifdef LITO_FEAT_WEBSOCKET
 export import :connection;
 export import :request;
 export import :shutdown;
@@ -167,4 +165,3 @@ public:
     }
 };
 } // namespace liserveto
-#endif
