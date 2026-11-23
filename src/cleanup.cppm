@@ -49,6 +49,7 @@ struct ConnectionCleanup {
     struct Fields {
         Jobs      jobs;
         Callbacks callbacks;
+        Callbacks retained;
         bool      polling {};
     };
     rstd::sync::Mutex<Fields>                          fields { Fields {} };
@@ -59,12 +60,20 @@ struct ConnectionCleanup {
             ConnectionCleanupJob { Box<dyn<ConnectionCleanupPoll>>::make(
                 StoredConnectionCleanup<F> { rstd::move(future) }) });
     }
+    template<class T>
+    void retain(T value) {
+        auto holder = [owned = rstd::move(value)] {
+            (void)owned;
+        };
+        fields.lock().unwrap()->retained.push(
+            Box<dyn<Finished>>::make(StoredFinished<decltype(holder)> { rstd::move(holder) }));
+    }
     template<class F>
     void complete(F function) {
         auto callback = Box<dyn<Finished>>::make(StoredFinished<F> { rstd::move(function) });
         {
             auto locked = fields.lock().unwrap();
-            if (locked->polling || ! locked->jobs.is_empty()) {
+            if (locked->polling || ! locked->jobs.is_empty() || ! locked->retained.is_empty()) {
                 locked->callbacks.push(rstd::move(callback));
                 return;
             }
@@ -73,6 +82,7 @@ struct ConnectionCleanup {
     }
     auto poll(rstd::task::Context& cx) -> rstd::task::Poll<empty> {
         Callbacks callbacks;
+        Callbacks retained;
         for (;;) {
             if (waiting.is_none()) {
                 auto locked     = fields.lock().unwrap();
@@ -86,8 +96,10 @@ struct ConnectionCleanup {
             if (! locked->jobs.is_empty()) continue;
             locked->polling = false;
             callbacks       = rstd::move(locked->callbacks);
+            retained        = rstd::move(locked->retained);
             break;
         }
+        retained.clear();
         for (auto& callback : callbacks) callback->run();
         return rstd::task::Poll<empty>::Ready(empty {});
     }

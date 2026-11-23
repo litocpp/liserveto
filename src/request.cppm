@@ -78,6 +78,11 @@ public:
     void defer(F future) const {
         owner_->defer(rstd::move(future));
     }
+    // Keep owned resources until all blocking work and response cleanup have drained.
+    template<class T>
+    void retain(T owned) const {
+        owner_->retain(rstd::move(owned));
+    }
 };
 struct RouteParameter {
     String  name;
@@ -122,6 +127,8 @@ public:
         co_return co_await body->collect(limit);
     }
     auto head() const -> const lihttpto::RequestHead& { return head_; }
+    auto headers() -> lihttpto::Headers& { return head_.headers; }
+    auto headers() const -> const lihttpto::Headers& { return head_.headers; }
     auto cleanup() const -> rstd::io::Result<RequestCleanup> {
         if (cleanup_.is_some()) {
             auto owner = cleanup_->upgrade();
