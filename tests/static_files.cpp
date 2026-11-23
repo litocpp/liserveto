@@ -131,6 +131,25 @@ TEST(StaticFiles, EmbeddedResourcesReuseHttpPolicy) {
                     .as_str()
                     .contains("HTTP/1.1 404 "_str));
 }
+TEST(StaticFiles, EmbeddedNotFoundRetainsStatusAndIgnoresRangeAndConditions) {
+    auto bundle =
+        liresto::ResourceBundle::from_static<embedded_data, embedded_index>(usize(3)).unwrap();
+    StaticFilesOptions options;
+    options.not_found.insert("index.html"_Str);
+    auto files   = StaticFiles::make(rstd::move(bundle), rstd::move(options)).unwrap();
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto page    = static_exchange(runtime,
+                                   files.endpoint(),
+                                   "/absent"_str,
+                                   "GET"_str,
+                                   "Range: bytes=0-1\r\nIf-None-Match: *\r\n"_str);
+    EXPECT_TRUE(page.as_str().contains("HTTP/1.1 404 "_str));
+    EXPECT_TRUE(page.as_str().ends_with("\r\n\r\nhome"_str));
+    auto head = static_exchange(runtime, files.endpoint(), "/absent"_str, "HEAD"_str);
+    EXPECT_TRUE(head.as_str().contains("HTTP/1.1 404 "_str));
+    EXPECT_TRUE(head.as_str().contains("Content-Length: 4\r\n"_str));
+    EXPECT_TRUE(head.as_str().ends_with("\r\n\r\n"_str));
+}
 #endif
 TEST(StaticFiles, MountIndexMimeAndSingleDecodedPath) {
     auto temporary = rstd::fs::TempDir::make("liserveto-static"_str).unwrap();
@@ -466,5 +485,63 @@ TEST(StaticFiles, QueuedCancellationClosesCapturedFileWithoutWaitingForUnrelated
                        .unwrap();
     EXPECT_TRUE(
         runtime.block_on(cancel_queued_file(rstd::fs::File::open(path.as_path()).unwrap())));
+}
+
+TEST(StaticFiles, NotFoundFileUses404ForGetHeadAndConditionalRequests) {
+    auto temporary = rstd::fs::TempDir::make("liserveto-not-found"_str).unwrap();
+    auto base      = rstd::path::PathBuf::from(temporary.path());
+    rstd::fs::write(base.join("404.html"_str).as_path(), "<html>missing</html>"_bytes).unwrap();
+    rstd::fs::create_dir_all(base.join("empty"_str).as_path()).unwrap();
+    rstd::fs::write(base.join("file.txt"_str).as_path(), "file"_bytes).unwrap();
+    rstd::fs::soft_link("404.html"_str, base.join("link.html"_str).as_path()).unwrap();
+    StaticFilesOptions options;
+    options.not_found.insert("404.html"_Str);
+    auto files =
+        StaticFiles::make(ConfinedDir::open(base.as_path()).unwrap(), rstd::move(options)).unwrap();
+    auto endpoint = files.endpoint();
+    auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    for (auto path : array<ref<str>, 4> {
+             "/missing"_str, "/nested/missing/"_str, "/empty/"_str, "/file.txt/child"_str }) {
+        auto page = static_exchange(
+            runtime, endpoint, path, "GET"_str, "Range: bytes=0-1\r\nIf-None-Match: *\r\n"_str);
+        EXPECT_TRUE(page.as_str().contains("HTTP/1.1 404 "_str));
+        EXPECT_TRUE(page.as_str().contains("content-type: text/html; charset=utf-8"_str));
+        EXPECT_TRUE(page.as_str().contains("cache-control: no-store"_str));
+        EXPECT_TRUE(page.as_str().ends_with("\r\n\r\n<html>missing</html>"_str));
+        auto head = static_exchange(runtime, endpoint, path, "HEAD"_str);
+        EXPECT_TRUE(head.as_str().contains("HTTP/1.1 404 "_str));
+        EXPECT_TRUE(head.as_str().contains("Content-Length: 20\r\n"_str));
+        EXPECT_TRUE(head.as_str().ends_with("\r\n\r\n"_str));
+    }
+    EXPECT_TRUE(
+        static_exchange(runtime, endpoint, "/404.html"_str).as_str().contains("HTTP/1.1 200 "_str));
+    EXPECT_TRUE(static_exchange(runtime, endpoint, "/link.html"_str)
+                    .as_str()
+                    .contains("HTTP/1.1 403 "_str));
+    EXPECT_FALSE(static_exchange(runtime, endpoint, "/link.html"_str)
+                     .as_str()
+                     .contains("<html>missing</html>"_str));
+    EXPECT_FALSE(static_exchange(runtime, endpoint, "/%2e%2e/secret"_str)
+                     .as_str()
+                     .contains("<html>missing</html>"_str));
+    EXPECT_TRUE(static_exchange(runtime, endpoint, "/missing"_str, "POST"_str)
+                    .as_str()
+                    .contains("HTTP/1.1 405 "_str));
+    rstd::fs::remove_file(base.join("404.html"_str).as_path()).unwrap();
+    auto missing_fallback = static_exchange(runtime, endpoint, "/missing"_str);
+    EXPECT_TRUE(missing_fallback.as_str().contains("HTTP/1.1 404 "_str));
+    EXPECT_TRUE(missing_fallback.as_str().ends_with("\r\n\r\n"_str));
+}
+
+TEST(StaticFiles, RejectsUnsafeNotFoundConfiguration) {
+    auto temporary = rstd::fs::TempDir::make("liserveto-not-found-options"_str).unwrap();
+    for (auto path : array<ref<str>, 4> {
+             "../404.html"_str, "/404.html"_str, ".hidden/404.html"_str, "404.html/"_str }) {
+        StaticFilesOptions options;
+        options.not_found.insert(String::make(path));
+        EXPECT_TRUE(
+            StaticFiles::make(ConfinedDir::open(temporary.path()).unwrap(), rstd::move(options))
+                .is_err());
+    }
 }
 #endif

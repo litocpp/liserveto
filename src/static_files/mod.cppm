@@ -20,6 +20,8 @@ struct StaticFilesOptions {
     bool                dotfiles {};
     usize               chunk_size { 65536 };
     Option<SpaFallback> spa;
+    // File relative to this mount; missing entries retain HTTP 404.
+    Option<String> not_found;
 };
 class StaticFiles {
     rstd::sync::Arc<StaticFilesState> state_;

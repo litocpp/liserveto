@@ -108,6 +108,7 @@ auto static_status(u16 status) -> liserveto::Response {
 struct PreparedStaticFile {
     FileResponse file;
     String       name;
+    u16          status { 200 };
 };
 auto prepare_static_file(const StaticFilesState& state, StaticPath path, bool fallback)
     -> rstd::io::Result<PreparedStaticFile> {
@@ -142,6 +143,22 @@ auto prepare_static_file(const StaticFilesState& state, StaticPath path, bool fa
     return Ok(PreparedStaticFile { rstd_try(FileResponse::prepare(rstd::move(entry))),
                                    rstd::move(path.relative) });
 }
+auto prepare_static_representation(const StaticFilesState& state, StaticPath path, bool fallback)
+    -> rstd::io::Result<PreparedStaticFile> {
+    auto prepared = prepare_static_file(state, rstd::move(path), fallback);
+    if (prepared.is_ok() || ! missing_static_entry(prepared.unwrap_err()) ||
+        state.options.not_found.is_none())
+        return prepared;
+    auto name   = state.options.not_found->clone();
+    auto opened = state.root->open_entry(rstd::path::PathBuf::from(name.as_str()).as_path());
+    if (opened.is_err()) {
+        if (missing_static_entry(opened.unwrap_err())) return prepared;
+        return Err(rstd::move(opened).unwrap_err());
+    }
+    if (! opened->metadata().is_file()) return prepared;
+    return Ok(PreparedStaticFile {
+        rstd_try(FileResponse::prepare(rstd::move(opened).unwrap())), rstd::move(name), u16(404) });
+}
 #ifdef LITO_FEAT_RESOURCES
 auto serve_embedded(const StaticFilesState&            state,
                     StaticPath                         path,
@@ -152,17 +169,27 @@ auto serve_embedded(const StaticFilesState&            state,
     auto  name      = rstd::move(path.relative);
     auto  directory = resources.is_directory(name.as_str());
     if (directory) {
-        if (state.options.index.is_none()) return Ok(static_status(u16(404)));
-        if (! name.is_empty()) name.push_ascii(u8('/'));
-        name.push_str(state.options.index->as_str());
+        if (state.options.index.is_some()) {
+            if (! name.is_empty()) name.push_ascii(u8('/'));
+            name.push_str(state.options.index->as_str());
+        }
     }
     auto found = resources.get(name.as_str());
     if (found.is_err()) return Ok(static_status(u16(400)));
-    auto resource = rstd::move(found).unwrap();
-    if (! directory && path.directory && resource.is_some()) return Ok(static_status(u16(404)));
-    if (resource.is_none() && fallback && ! directory) {
+    auto resource        = rstd::move(found).unwrap();
+    auto file_with_slash = ! directory && path.directory && resource.is_some();
+    if (file_with_slash || (directory && state.options.index.is_none())) resource = None();
+    if (resource.is_none() && fallback && ! directory && ! file_with_slash) {
         name     = state.options.spa->file.clone();
         resource = resources.get(name.as_str()).unwrap();
+    }
+    bool not_found = false;
+    if (resource.is_none() && state.options.not_found.is_some()) {
+        name            = state.options.not_found->clone();
+        auto error_page = resources.get(name.as_str());
+        if (error_page.is_err()) return Ok(static_status(u16(500)));
+        resource  = rstd::move(error_page).unwrap();
+        not_found = true;
     }
     if (resource.is_none()) return Ok(static_status(u16(404)));
     lihttpto::RepresentationMetadata metadata;
@@ -175,16 +202,24 @@ auto serve_embedded(const StaticFilesState&            state,
     lihttpto::Headers headers;
     headers.add("content-type"_str, static_mime(name.as_str())).unwrap();
     headers.add("x-content-type-options"_str, "nosniff"_str).unwrap();
-    return Ok(representation_response(
+    const lihttpto::RequestConditions unconditional;
+    auto                              response = representation_response(
         method,
-        conditions,
+        not_found ? unconditional : conditions,
         metadata,
         [bytes = resource->bytes()](lihttpto::ByteRange range) mutable {
             bytes.advance(usize(range.offset.to_primitive()));
             bytes.truncate(usize(range.length.to_primitive()));
             return Body::from_bytes(rstd::move(bytes));
         },
-        rstd::move(headers)));
+        rstd::move(headers));
+    if (not_found) {
+        response.head.status = lihttpto::StatusCode::make(u16(404)).unwrap();
+        response.head.headers.remove("accept-ranges"_str);
+        response.head.headers.remove("etag"_str);
+        response.head.headers.set("cache-control"_str, "no-store"_str).unwrap();
+    }
+    return Ok(rstd::move(response));
 }
 #endif
 auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navigation = false)
@@ -206,7 +241,7 @@ auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navig
     auto chunk_size = state->options.chunk_size;
     auto submitted  = co_await request.run_blocking(
         [state = state.clone(), path = rstd::move(path).unwrap(), fallback]() mutable {
-            return prepare_static_file(*state, rstd::move(path), fallback);
+            return prepare_static_representation(*state, rstd::move(path), fallback);
         });
     if (submitted.is_err()) co_return Err(Error { ErrorKind::Internal });
     auto prepared = rstd::move(submitted).unwrap();
@@ -214,13 +249,26 @@ auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navig
     lihttpto::Headers headers;
     headers.add("content-type"_str, static_mime(prepared->name.as_str())).unwrap();
     headers.add("x-content-type-options"_str, "nosniff"_str).unwrap();
-    auto response =
-        rstd::move(prepared->file).respond(method, *conditions, rstd::move(headers), chunk_size);
+    const lihttpto::RequestConditions unconditional;
+    auto response = rstd::move(prepared->file)
+                        .respond(method,
+                                 prepared->status == u16(404) ? unconditional : *conditions,
+                                 rstd::move(headers),
+                                 chunk_size);
     if (response.is_err()) co_return Err(Error { ErrorKind::Body, Some(response.unwrap_err()) });
+    if (prepared->status == u16(404)) {
+        response->head.status = lihttpto::StatusCode::make(u16(404)).unwrap();
+        response->head.headers.remove("accept-ranges"_str);
+        response->head.headers.remove("etag"_str);
+        response->head.headers.remove("last-modified"_str);
+        response->head.headers.set("cache-control"_str, "no-store"_str).unwrap();
+    }
     co_return Ok(rstd::move(response).unwrap());
 }
 auto valid_static_options(const StaticFilesOptions& options) -> bool {
     bool valid = options.chunk_size != usize() && options.chunk_size <= usize(1048576);
+    if (options.not_found.is_some())
+        valid = valid && valid_static_path(options.not_found->as_str(), options.dotfiles);
     if (options.index.is_some()) {
         valid = valid && valid_static_path(options.index->as_str(), options.dotfiles);
         for (auto byte : options.index->as_str().as_bytes()) valid = valid && byte != u8('/');
