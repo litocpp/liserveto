@@ -229,7 +229,7 @@ public:
 using ConnectionTasks = Vec<Option<ConnectionTask>>;
 struct NextConnection {
     using Output = ConnectionCompletion;
-    ConnectionTasks* tasks;
+    mut_ref<ConnectionTasks> tasks;
     auto poll(mut_ref<NextConnection> self, rstd::task::Context& cx) -> rstd::task::Poll<Output> {
         for (auto& slot : *self->tasks) {
             if (slot.is_none()) continue;
@@ -265,8 +265,9 @@ auto serve(rstd::net::TcpListener listener,
     Option<IoError> failure;
     while (! shutdown.requested()) {
         if (active == limits.connections) {
-            auto event = co_await rstd::async::select(ServerAccess::notified(shutdown),
-                                                      NextConnection { &tasks });
+            auto event = co_await rstd::async::select(
+                ServerAccess::notified(shutdown),
+                NextConnection { mut_ref<ConnectionTasks>::from_ref(tasks) });
             if (event.is_left()) {
                 auto notified = rstd::move(event).unwrap_left();
                 if (notified.is_err())
@@ -279,7 +280,8 @@ auto serve(rstd::net::TcpListener listener,
         }
         auto event = co_await rstd::async::select(
             ServerAccess::notified(shutdown),
-            rstd::async::select(NextConnection { &tasks }, listening->readable()));
+            rstd::async::select(NextConnection { mut_ref<ConnectionTasks>::from_ref(tasks) },
+                                listening->readable()));
         if (event.is_left()) {
             auto notified = rstd::move(event).unwrap_left();
             if (notified.is_err())
@@ -324,8 +326,9 @@ auto serve(rstd::net::TcpListener listener,
     while (active != usize() && failure.is_none()) {
         auto elapsed = started.elapsed();
         if (elapsed >= limits.shutdown_timeout) break;
-        auto completed = co_await rstd::async::timeout(NextConnection { &tasks },
-                                                       limits.shutdown_timeout - elapsed);
+        auto completed = co_await rstd::async::timeout(
+            NextConnection { mut_ref<ConnectionTasks>::from_ref(tasks) },
+            limits.shutdown_timeout - elapsed);
         if (completed.is_err()) break;
         record_completion(report, *completed);
         --active;
@@ -333,7 +336,8 @@ auto serve(rstd::net::TcpListener listener,
     for (auto& slot : tasks)
         if (slot.is_some()) slot->abort();
     while (active != usize()) {
-        record_completion(report, co_await NextConnection { &tasks });
+        record_completion(report,
+                          co_await NextConnection { mut_ref<ConnectionTasks>::from_ref(tasks) });
         --active;
     }
     if (failure.is_some()) co_return Err(rstd::move(*failure));

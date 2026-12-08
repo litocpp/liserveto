@@ -16,13 +16,17 @@ struct IncomingFrames {
     using Item       = liserveto::BodyItem;
     using ReadResult = Result<Option<rstd::bytes::Bytes>, liserveto::ConnectionError>;
     Arc<liserveto::BasicConnection<IO>>         connection;
-    IncomingState*                              state;
+    rstd::sync::Weak<IncomingState>             state;
     Option<rstd::async::CoroFuture<ReadResult>> pending;
     bool                                        done {};
-    auto requires_input() const -> bool { return ! state->complete.load(); }
+    auto                                        requires_input() const -> bool {
+        auto owner = state.upgrade();
+        return owner && ! owner->complete.load();
+    }
     auto poll_next(mut_ref<IncomingFrames> self, Context& cx) -> Poll<Option<Item>> {
         if (self->done) return Poll<Option<Item>>::Ready(None());
-        if (! self->state->active.load()) {
+        auto owner = self->state.upgrade();
+        if (! owner || ! owner->active.load()) {
             self->pending = None();
             self->done    = true;
             return Poll<Option<Item>>::Ready(Some(Item(Err(liserveto::BodyError::Cancelled))));
@@ -47,7 +51,7 @@ struct IncomingFrames {
             return Poll<Option<Item>>::Ready(
                 Some(Item(Ok(lihttpto::BodyFrame::Data(bytes.take().unwrap())))));
         self->done = true;
-        self->state->complete.store(true);
+        owner->complete.store(true);
         auto trailers = self->connection->take_trailers();
         if (trailers.is_some() && ! trailers->is_empty())
             return Poll<Option<Item>>::Ready(
@@ -86,7 +90,7 @@ public:
     static auto from_connection(Arc<BasicConnection<IO>> connection) -> IncomingBody {
         auto state = Arc<IncomingState>::make();
         state->complete.store(connection->body_complete());
-        auto source   = IncomingFrames<IO> { rstd::move(connection), state.as_ptr().as_raw_ptr() };
+        auto source   = IncomingFrames<IO> { rstd::move(connection), state.downgrade() };
         state->source = Body::from_stream(rstd::move(source));
         return IncomingBody(rstd::move(state));
     }

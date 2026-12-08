@@ -19,8 +19,7 @@ class FileFrames {
 public:
     using Item = BodyItem;
     FileFrames(rstd::fs::File file, lihttpto::ByteRange range, usize chunk_size)
-        : source_(Some(rstd::async::CompletionSource::file(
-              rstd::os::fd::OwnedFd::from_raw_fd(rstd::move(file).into_raw_fd())))),
+        : source_(Some(rstd::async::CompletionSource::file(rstd::move(file).into_owned_fd()))),
           offset_(range.offset),
           remaining_(range.length),
           chunk_size_(chunk_size) {}

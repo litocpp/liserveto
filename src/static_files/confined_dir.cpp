@@ -37,9 +37,11 @@ auto darwin_confined_open(const rstd::fs::Dir& directory, ref<Path> path, bool c
     if (child_directory) flags |= O_DIRECTORY;
     for (;;) {
         auto raw = ::openat(directory.as_raw_fd(), value.as_ptr(), flags);
-        if (raw >= 0) return Ok(OwnedFd::from_raw_fd(raw));
-        auto error = errno;
-        if (error != EINTR) return Err(IoError::from_raw_os_error(i32(error)));
+        if (raw >= 0) {
+            [[unsafe]] { return Ok(OwnedFd::from_raw_fd(raw)); }
+        }
+        auto error = IoError::last_os_error();
+        if (error.raw_os_error() != Some(i32(EINTR))) return Err(rstd::move(error));
     }
 }
 #endif
@@ -57,11 +59,14 @@ auto open_confined_at(const rstd::fs::Dir& directory, ref<Path> path, bool child
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
     for (;;) {
         auto raw = ::syscall(SYS_openat2, directory.as_raw_fd(), value.as_ptr(), &how, sizeof(how));
-        if (raw >= 0) return Ok(OwnedFd::from_raw_fd(static_cast<int>(raw)));
-        auto error = errno;
-        if (error == ENOSYS)
+        if (raw >= 0) {
+            [[unsafe]] { return Ok(OwnedFd::from_raw_fd(static_cast<int>(raw))); }
+        }
+        auto error = IoError::last_os_error();
+        auto code  = error.raw_os_error();
+        if (code == Some(i32(ENOSYS)))
             return Err(IoError::from_kind(IoErrorKind { IoErrorKind::Unsupported }));
-        if (error != EINTR) return Err(IoError::from_raw_os_error(i32(error)));
+        if (code != Some(i32(EINTR))) return Err(rstd::move(error));
     }
 #elif defined(liserveto_HAS_BENEATH_OPENAT)
     return darwin_confined_open(directory, path, child_directory).map_err([](IoError error) {
@@ -94,7 +99,7 @@ auto ConfinedDir::open(ref<Path> path) -> rstd::io::Result<ConfinedDir> {
     if (escape.is_ok() || escape.unwrap_err().raw_os_error() != Some(i32(ENOTCAPABLE)))
         return Err(IoError::from_kind(IoErrorKind { IoErrorKind::Unsupported }));
 #endif
-    return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(fd).into_raw_fd())));
+    [[unsafe]] { return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(fd).into_raw_fd()))); }
 #else
     (void)path;
     return Err(IoError::from_kind(IoErrorKind { IoErrorKind::Unsupported }));
@@ -115,10 +120,12 @@ auto ConfinedDir::open_file(ref<Path> path) const -> rstd::io::Result<rstd::fs::
 auto ConfinedEntry::into_directory() && -> rstd::io::Result<ConfinedDir> {
     if (! metadata_.is_dir())
         return Err(IoError::from_kind(IoErrorKind { IoErrorKind::NotADirectory }));
-    return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(file_).into_raw_fd())));
+    [[unsafe]] {
+        return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(file_).into_raw_fd())));
+    }
 }
 auto ConfinedDir::open_dir(ref<Path> path) const -> rstd::io::Result<ConfinedDir> {
     auto fd = rstd_try(open_confined_at(directory_, path, true));
-    return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(fd).into_raw_fd())));
+    [[unsafe]] { return Ok(ConfinedDir(rstd::fs::Dir::from_raw_fd(rstd::move(fd).into_raw_fd()))); }
 }
 } // namespace liserveto
