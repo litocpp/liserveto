@@ -52,16 +52,17 @@ struct ConnectionCleanup {
         Callbacks retained;
         bool      polling {};
     };
-    rstd::sync::Mutex<Fields>                          fields { Fields {} };
-    Option<rstd::async::JoinAll<ConnectionCleanupJob>> waiting;
+    rstd::sync::Mutex<Fields> fields { Fields {} };
+    // The connection and its joiner drain in sequence, including after a cancelled wait.
+    mutable Option<rstd::async::JoinAll<ConnectionCleanupJob>> waiting;
     template<class F>
-    void defer(F future) {
+    void defer(F future) const {
         fields.lock().unwrap()->jobs.push(
             ConnectionCleanupJob { Box<dyn<ConnectionCleanupPoll>>::make(
                 StoredConnectionCleanup<F> { rstd::move(future) }) });
     }
     template<class T>
-    void retain(T value) {
+    void retain(T value) const {
         auto holder = [owned = rstd::move(value)] {
             (void)owned;
         };
@@ -69,7 +70,7 @@ struct ConnectionCleanup {
             Box<dyn<Finished>>::make(StoredFinished<decltype(holder)> { rstd::move(holder) }));
     }
     template<class F>
-    void complete(F function) {
+    void complete(F function) const {
         auto callback = Box<dyn<Finished>>::make(StoredFinished<F> { rstd::move(function) });
         {
             auto locked = fields.lock().unwrap();
@@ -80,7 +81,7 @@ struct ConnectionCleanup {
         }
         callback->run();
     }
-    auto poll(rstd::task::Context& cx) -> rstd::task::Poll<empty> {
+    auto poll(rstd::task::Context& cx) const -> rstd::task::Poll<empty> {
         Callbacks callbacks;
         Callbacks retained;
         for (;;) {

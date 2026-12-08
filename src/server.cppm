@@ -52,24 +52,26 @@ void record_completion(ServerReport& report, ConnectionCompletion result) {
         ++report.failed;
 }
 template<typename IO, typename Handler>
-auto dispatch_endpoint(Arc<BasicConnection<IO>>      connection,
-                       Handler&                      handler,
-                       RequestHead                   head,
-                       const Shutdown&               shutdown,
-                       Option<rstd::net::SocketAddr> peer,
-                       Arc<ConnectionCleanup>        cleanup) -> rstd::async::coro<bool> {
+auto dispatch_endpoint(alloc::boxed::Box<BasicConnection<IO>>& connection,
+                       const Handler&                          handler,
+                       RequestHead                             head,
+                       const Shutdown&                         shutdown,
+                       Option<rstd::net::SocketAddr>           peer,
+                       Arc<ConnectionCleanup>                  cleanup) -> rstd::async::coro<bool> {
     RequestCompletion completion(cleanup.clone());
-    auto              incoming = IncomingBody::from_connection(connection.clone());
+    auto              permit   = connection->upgrade_permit();
+    auto [incoming, returned]  = IncomingBody::from_connection(rstd::move(connection));
     auto              scope    = incoming.scope();
     auto              request  = Request(rstd::move(head),
                                          rstd::move(incoming),
                                          shutdown.clone(),
                                          peer,
                                          completion.lifetime.clone(),
-                                         connection->upgrade_permit());
+                                         rstd::move(permit));
     completion.attach(request);
     auto response = co_await handler.call(rstd::move(request));
     scope.expire();
+    connection = returned.take().unwrap();
     if (response.is_err()) {
         liserveto::Response rejection;
         const auto&         error = response.unwrap_err();
@@ -101,11 +103,7 @@ auto dispatch_connection(IO                            stream,
                          ConnectionLimits              limits,
                          Option<rstd::net::SocketAddr> peer,
                          Arc<ConnectionCleanup>        cleanup) -> rstd::async::coro<bool> {
-    auto connection = Arc<BasicConnection<IO>>::make(rstd::move(stream), limits);
-    struct CloseOnExit {
-        Arc<BasicConnection<IO>> connection;
-        ~CloseOnExit() { connection->close(); }
-    } close_on_exit { connection.clone() };
+    auto connection = alloc::boxed::Box<BasicConnection<IO>>::make(rstd::move(stream), limits);
     while (! shutdown.requested()) {
         auto received = co_await rstd::async::select(
             shutdown.notified(), rstd::async::into_future(connection->read_request()));
@@ -116,12 +114,8 @@ auto dispatch_connection(IO                            stream,
         if (shutdown.requested()) co_return true;
         auto head = rstd::move(*request).unwrap();
         if constexpr (requires { handler->call(rstd::declval<Request>()); }) {
-            if (! (co_await dispatch_endpoint(connection.clone(),
-                                              *handler,
-                                              rstd::move(head),
-                                              shutdown,
-                                              peer,
-                                              cleanup.clone())))
+            if (! (co_await dispatch_endpoint(
+                    connection, *handler, rstd::move(head), shutdown, peer, cleanup.clone())))
                 co_return false;
         } else {
             Option<Endpoint> selected;
@@ -129,12 +123,8 @@ auto dispatch_connection(IO                            stream,
                 selected = handler->select_endpoint(head);
             }
             if (selected.is_some()) {
-                if (! (co_await dispatch_endpoint(connection.clone(),
-                                                  *selected,
-                                                  rstd::move(head),
-                                                  shutdown,
-                                                  peer,
-                                                  cleanup.clone())))
+                if (! (co_await dispatch_endpoint(
+                        connection, *selected, rstd::move(head), shutdown, peer, cleanup.clone())))
                     co_return false;
             } else {
                 auto handled = co_await (*handler)(*connection, head, shutdown);

@@ -566,15 +566,15 @@ TEST(EndpointTransport, IncomingBodyCannotDriveResponseAfterHandlerReturns) {
 }
 auto retry_incoming(rstd::sync::Arc<MemoryWire> wire) -> rstd::async::coro<bool> {
     using namespace liserveto;
-    auto connection = rstd::sync::Arc<BasicConnection<MemoryIO>>::make(MemoryIO { wire.clone() });
+    auto connection = alloc::boxed::Box<BasicConnection<MemoryIO>>::make(MemoryIO { wire.clone() });
     auto head       = co_await connection->read_request();
     if (head.is_err() || head->is_none()) co_return false;
-    auto incoming      = IncomingBody::from_connection(connection.clone());
+    auto [incoming, returned] = IncomingBody::from_connection(rstd::move(connection));
     auto scope         = incoming.scope();
     wire->pending_read = true;
     auto waited =
         co_await rstd::async::timeout(rstd::stream::next(incoming), rstd::time::Duration {});
-    if (waited.is_ok() || connection->is_closed()) co_return false;
+    if (waited.is_ok() || returned.take().is_some()) co_return false;
     auto moved         = rstd::move(incoming);
     wire->pending_read = false;
     wire->input        = Bytes::copy_from_slice("x"_str.as_bytes());
@@ -583,7 +583,8 @@ auto retry_incoming(rstd::sync::Arc<MemoryWire> wire) -> rstd::async::coro<bool>
         next->unwrap().as_Data().bytes.as_slice() != "x"_str.as_bytes())
         co_return false;
     if ((co_await rstd::stream::next(moved)).is_some() || ! scope.complete()) co_return false;
-    co_return ! connection->is_closed();
+    scope.expire();
+    co_return ! returned.take().unwrap()->is_closed();
 }
 TEST(EndpointTransport, NextTimeoutAndMoveRetainPendingInput) {
     auto wire   = rstd::sync::Arc<MemoryWire>::make();
@@ -598,9 +599,9 @@ TEST(EndpointTransport, ScopeRevokesEscapedInputAndCancelsPendingRead) {
     wire->input = Bytes::copy_from_slice(
         "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n"_str.as_bytes());
     auto runtime    = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
-    auto connection = rstd::sync::Arc<BasicConnection<MemoryIO>>::make(MemoryIO { wire.clone() });
+    auto connection = alloc::boxed::Box<BasicConnection<MemoryIO>>::make(MemoryIO { wire.clone() });
     ASSERT_TRUE(runtime.block_on(connection->read_request()).is_ok());
-    auto input = IncomingBody::from_connection(connection.clone());
+    auto [input, returned] = IncomingBody::from_connection(rstd::move(connection));
     {
         auto scope         = input.scope();
         wire->pending_read = true;
@@ -608,9 +609,9 @@ TEST(EndpointTransport, ScopeRevokesEscapedInputAndCancelsPendingRead) {
             runtime
                 .block_on(rstd::async::timeout(rstd::stream::next(input), rstd::time::Duration {}))
                 .is_err());
-        EXPECT_FALSE(connection->is_closed());
+        EXPECT_TRUE(returned.take().is_none());
     }
-    EXPECT_TRUE(connection->is_closed());
+    EXPECT_TRUE(returned.take().unwrap()->is_closed());
     auto error = runtime.block_on(rstd::stream::next(input));
     ASSERT_TRUE(error.is_some());
     EXPECT_EQ(error->unwrap_err(), BodyError::Cancelled);

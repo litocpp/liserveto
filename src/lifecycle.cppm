@@ -8,7 +8,7 @@ using rstd::sync::Weak;
 
 template<class T>
 struct LifecycleEventState {
-    using Sender = rstd::async::oneshot::Sender<T>;
+    using Sender = rstd::sync::Mutex<rstd::async::oneshot::Sender<T>>;
     struct Fields {
         Option<T>         value;
         Vec<Weak<Sender>> waiters;
@@ -17,15 +17,16 @@ struct LifecycleEventState {
 };
 template<class T>
 class LifecycleWait {
+    using Sender = typename LifecycleEventState<T>::Sender;
     Arc<LifecycleEventState<T>>          state_;
-    Arc<rstd::async::oneshot::Sender<T>> sender_;
+    Arc<Sender>                          sender_;
     rstd::async::oneshot::Receiver<T>    receiver_;
 
 public:
     using Output = Result<T, rstd::async::oneshot::Canceled>;
-    LifecycleWait(Arc<LifecycleEventState<T>>          state,
-                  Arc<rstd::async::oneshot::Sender<T>> sender,
-                  rstd::async::oneshot::Receiver<T>    receiver)
+    LifecycleWait(Arc<LifecycleEventState<T>>       state,
+                  Arc<Sender>                       sender,
+                  rstd::async::oneshot::Receiver<T> receiver)
         : state_(rstd::move(state)), sender_(rstd::move(sender)), receiver_(rstd::move(receiver)) {}
     auto poll(mut_ref<LifecycleWait> self, rstd::task::Context& cx) -> rstd::task::Poll<Output> {
         return rstd::future::poll(self->receiver_, cx);
@@ -33,6 +34,7 @@ public:
 };
 template<class T>
 class LifecycleEvent {
+    using Sender = typename LifecycleEventState<T>::Sender;
     Arc<LifecycleEventState<T>> state_ { Arc<LifecycleEventState<T>>::make() };
     explicit LifecycleEvent(Arc<LifecycleEventState<T>> state): state_(rstd::move(state)) {}
 
@@ -42,8 +44,7 @@ public:
     auto value() const -> Option<T> { return state_->fields.lock().unwrap()->value; }
     auto wait() const -> LifecycleWait<T> {
         auto pair = rstd::async::oneshot::channel<T>();
-        auto sender =
-            Arc<rstd::async::oneshot::Sender<T>>::make(rstd::move(pair.template get<0>()));
+        auto      sender = Arc<Sender>::make(rstd::move(pair.template get<0>()));
         Option<T> ready;
         {
             auto fields = state_->fields.lock().unwrap();
@@ -55,12 +56,12 @@ public:
                 fields->waiters.push(sender.downgrade());
             }
         }
-        if (ready.is_some()) (void)sender->send(*ready);
+        if (ready.is_some()) (void)sender->lock().unwrap()->send(*ready);
         return LifecycleWait<T>(
             state_.clone(), rstd::move(sender), rstd::move(pair.template get<1>()));
     }
     void finish(T value) const {
-        Vec<Weak<rstd::async::oneshot::Sender<T>>> waiters;
+        Vec<Weak<Sender>> waiters;
         {
             auto fields = state_->fields.lock().unwrap();
             if (fields->value.is_some()) return;
@@ -69,7 +70,7 @@ public:
         }
         for (auto& waiter : waiters) {
             auto sender = waiter.upgrade();
-            if (sender) (void)sender->send(value);
+            if (sender) (void)sender->lock().unwrap()->send(value);
         }
     }
 };
