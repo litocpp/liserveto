@@ -118,18 +118,8 @@ auto dispatch_connection(IO                            stream,
                     connection, *handler, rstd::move(head), shutdown, peer, cleanup.clone())))
                 co_return false;
         } else {
-            Option<Endpoint> selected;
-            if constexpr (requires { handler->select_endpoint(head); }) {
-                selected = handler->select_endpoint(head);
-            }
-            if (selected.is_some()) {
-                if (! (co_await dispatch_endpoint(
-                        connection, *selected, rstd::move(head), shutdown, peer, cleanup.clone())))
-                    co_return false;
-            } else {
-                auto handled = co_await (*handler)(*connection, head, shutdown);
-                if (handled.is_err()) co_return false;
-            }
+            auto handled = co_await (*handler)(*connection, head, shutdown);
+            if (handled.is_err()) co_return false;
         }
         if (connection->is_closed() || connection->is_upgraded()) co_return true;
         if (! connection->ready_for_request()) co_return false;
@@ -154,7 +144,6 @@ auto run_connection(IO                            stream,
 }
 
 // Forced cancellation needs an external ConnectionTask owner to await cleanup.
-// Legacy handlers may select_endpoint(head) -> Option<Endpoint> while migrating individual routes.
 export template<typename IO, typename Handler>
 auto serve_connection(IO                            stream,
                       Arc<Handler>                  handler,

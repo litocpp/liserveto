@@ -14,11 +14,9 @@ struct RoutePart {
     RoutePartKind kind;
     String        value;
 };
-struct RegisteredRoute {
-    Vec<RoutePart>      parts;
-    Option<String>      method;
+struct MethodRoute {
+    String              method;
     liserveto::Endpoint endpoint;
-    bool                prefix {};
 };
 
 export namespace liserveto
@@ -28,7 +26,9 @@ enum class RouteError
     InvalidPattern,
     InvalidMethod,
     Duplicate,
-    ParameterConflict
+    ParameterConflict,
+    FallbackConflict,
+    IncompatibleOptions
 };
 
 enum class RoutePath
@@ -40,8 +40,110 @@ enum class RoutePath
 struct RouterOptions {
     RoutePath path              = RoutePath::Decoded;
     bool      head_for_get      = true;
-    bool      automatic_options = true;
+    bool      automatic_options = false;
+
+    auto operator==(const RouterOptions&) const -> bool = default;
 };
+class MethodRouter {
+    friend class Router;
+
+    Vec<MethodRoute>   methods_;
+    Option<Endpoint>   fallback_;
+    Option<RouteError> error_;
+
+    auto find(ref<str> method) const -> Option<const Endpoint&> {
+        for (const auto& route : methods_)
+            if (route.method.as_str() == method) return Some<const Endpoint&>(route.endpoint);
+        return None();
+    }
+    auto merge_error(const MethodRouter& other) const -> Option<RouteError> {
+        for (const auto& route : other.methods_)
+            if (find(route.method.as_str())) return Some(RouteError::Duplicate);
+        if (fallback_ && other.fallback_) return Some(RouteError::FallbackConflict);
+        return None();
+    }
+    void append(MethodRouter other) {
+        for (auto& route : other.methods_) methods_.push(rstd::move(route));
+        if (other.fallback_) fallback_ = other.fallback_.take();
+    }
+    auto allowed(const RouterOptions& options) const -> String {
+        Vec<ref<str>> methods;
+        auto          add = [&](ref<str> method) {
+            for (const auto& current : methods)
+                if (current == method) return;
+            methods.push(rstd::move(method));
+        };
+        for (const auto& route : methods_) {
+            add(route.method.as_str());
+            if (options.head_for_get && route.method == "GET"_str) add("HEAD"_str);
+        }
+        if (options.automatic_options) add("OPTIONS"_str);
+
+        String allow;
+        for (const auto& method : methods) {
+            if (! allow.is_empty()) allow.push_str(", "_str);
+            allow.push_str(method);
+        }
+        return allow;
+    }
+
+public:
+    auto on(ref<str> method, Endpoint endpoint) && -> MethodRouter {
+        if (! error_) {
+            if (lihttpto::Method::parse(method).is_err())
+                error_.insert(RouteError::InvalidMethod);
+            else if (find(method))
+                error_.insert(RouteError::Duplicate);
+            else
+                methods_.push({ String::make(method), rstd::move(endpoint) });
+        }
+        return rstd::move(*this);
+    }
+    auto get(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("GET"_str, rstd::move(endpoint));
+    }
+    auto head(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("HEAD"_str, rstd::move(endpoint));
+    }
+    auto post(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("POST"_str, rstd::move(endpoint));
+    }
+    auto put(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("PUT"_str, rstd::move(endpoint));
+    }
+    auto patch(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("PATCH"_str, rstd::move(endpoint));
+    }
+    auto options(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on("OPTIONS"_str, rstd::move(endpoint));
+    }
+    auto fallback(Endpoint endpoint) && -> MethodRouter {
+        fallback_.insert(rstd::move(endpoint));
+        return rstd::move(*this);
+    }
+};
+
+auto get(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.get(rstd::move(endpoint));
+}
+auto head(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.head(rstd::move(endpoint));
+}
+auto post(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.post(rstd::move(endpoint));
+}
+auto put(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.put(rstd::move(endpoint));
+}
+auto patch(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.patch(rstd::move(endpoint));
+}
+auto options(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.options(rstd::move(endpoint));
+}
+auto on(ref<str> method, Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.on(method, rstd::move(endpoint));
+}
 } // namespace liserveto
 
 auto parse_route_pattern(ref<str> pattern) -> Result<Vec<RoutePart>, liserveto::RouteError> {
@@ -113,22 +215,31 @@ public:
     }
 };
 
+struct RegisteredRoute {
+    Vec<RoutePart>              parts;
+    liserveto::MethodRouter     methods;
+    Option<liserveto::Endpoint> mounted;
+    String                      allow;
+};
+
 auto route_matches(const RegisteredRoute& route, const RouteSegments& path) -> bool {
     usize index {};
     for (const auto& part : route.parts) {
-        if (part.kind == RoutePartKind::CatchAll) return true;
         if (index == path.size()) return false;
+        if (part.kind == RoutePartKind::CatchAll)
+            return index + usize(1) < path.size() || ! path.segment(index).is_empty();
+        if (part.kind == RoutePartKind::Parameter && path.segment(index).is_empty()) return false;
         if (part.kind == RoutePartKind::Literal &&
             part.value.as_str().as_bytes() != path.segment(index))
             return false;
         ++index;
     }
-    return route.prefix || index == path.size();
+    return route.mounted.is_some() || index == path.size();
 }
 auto route_precedence(const RegisteredRoute& left, const RegisteredRoute& right) -> int {
     auto length = rstd::cmp::max(left.parts.len(), right.parts.len()) + usize(1);
     auto rank   = [](const RegisteredRoute& route, usize index) {
-        if (index >= route.parts.len()) return route.prefix ? 0 : 4;
+        if (index >= route.parts.len()) return route.mounted.is_some() ? 0 : 4;
         switch (route.parts[index].kind) {
         case RoutePartKind::Literal: return 3;
         case RoutePartKind::Parameter: return 2;
@@ -143,18 +254,23 @@ auto route_precedence(const RegisteredRoute& left, const RegisteredRoute& right)
     return 0;
 }
 
-struct PreparedRoute {
-    liserveto::Endpoint            endpoint;
-    Vec<liserveto::RouteParameter> parameters;
-    usize                          path_offset;
-};
+auto matching_shape(const RegisteredRoute& left, const RegisteredRoute& right) -> bool {
+    if (left.parts.len() != right.parts.len() || left.mounted.is_some() != right.mounted.is_some())
+        return false;
+    for (usize i {}; i < left.parts.len(); ++i) {
+        const auto& a = left.parts[i];
+        const auto& b = right.parts[i];
+        if (a.kind != b.kind || (a.kind == RoutePartKind::Literal && a.value != b.value))
+            return false;
+    }
+    return true;
+}
 
-auto prepare_route(const RegisteredRoute& shape,
-                   const RouteSegments&   path,
-                   liserveto::Endpoint    endpoint) -> PreparedRoute {
+auto route_parameters(const RegisteredRoute& route, const RouteSegments& path)
+    -> Vec<liserveto::RouteParameter> {
     Vec<liserveto::RouteParameter> parameters;
     usize                          index {};
-    for (const auto& part : shape.parts) {
+    for (const auto& part : route.parts) {
         if (part.kind == RoutePartKind::Parameter)
             parameters.push({ part.value.clone(), Vec<u8>::from(path.segment(index)) });
         if (part.kind == RoutePartKind::CatchAll) {
@@ -168,116 +284,76 @@ auto prepare_route(const RegisteredRoute& shape,
         }
         ++index;
     }
-    return { rstd::move(endpoint), rstd::move(parameters), shape.prefix ? index : usize() };
+    return parameters;
 }
 
 export namespace liserveto
 {
 class Router {
+    struct Match {
+        usize               index;
+        Vec<RouteParameter> parameters;
+    };
+
     Vec<RegisteredRoute> routes_;
     Option<Endpoint>     fallback_;
-    Option<Endpoint>     method_fallback_;
     RouterOptions        options_;
-    auto insert(ref<str> pattern, Option<String> method, Endpoint endpoint, bool prefix)
+
+    auto destination(const RegisteredRoute& route) const -> Result<Option<usize>, RouteError> {
+        for (usize index {}; index < routes_.len(); ++index) {
+            const auto& existing = routes_[index];
+            if (! matching_shape(existing, route)) continue;
+            for (usize i {}; i < existing.parts.len(); ++i)
+                if (existing.parts[i].value != route.parts[i].value)
+                    return Err(RouteError::ParameterConflict);
+            if (route.mounted) return Err(RouteError::Duplicate);
+            if (auto error = existing.methods.merge_error(route.methods); error) return Err(*error);
+            return Ok(Some(index));
+        }
+        return Ok(None<usize>());
+    }
+    void add(RegisteredRoute route, Option<usize> destination) {
+        if (destination) {
+            auto& existing = routes_[*destination];
+            existing.methods.append(rstd::move(route.methods));
+            existing.allow = existing.methods.allowed(options_);
+        } else {
+            routes_.push(rstd::move(route));
+        }
+    }
+    auto insert(ref<str> pattern, MethodRouter methods, Option<Endpoint> service)
         -> Result<empty, RouteError> {
+        if (methods.error_) return Err(*methods.error_);
         auto parsed = parse_route_pattern(pattern);
         if (parsed.is_err()) return Err(parsed.unwrap_err());
         auto parts = rstd::move(parsed).unwrap();
-        if (prefix)
+        if (service)
             for (const auto& part : parts)
                 if (part.kind != RoutePartKind::Literal) return Err(RouteError::InvalidPattern);
-        for (const auto& route : routes_) {
-            bool same   = true;
-            auto common = rstd::min(route.parts.len(), parts.len());
-            for (usize i {}; i < common; ++i) {
-                if (route.parts[i].kind != parts[i].kind ||
-                    (parts[i].kind == RoutePartKind::Literal &&
-                     route.parts[i].value != parts[i].value)) {
-                    same = false;
-                    break;
-                }
-                if (parts[i].kind != RoutePartKind::Literal &&
-                    route.parts[i].value != parts[i].value)
-                    return Err(RouteError::ParameterConflict);
-            }
-            if (same && route.parts.len() == parts.len() && route.prefix == prefix &&
-                route.method == method)
-                return Err(RouteError::Duplicate);
-        }
-        routes_.push({ rstd::move(parts), rstd::move(method), rstd::move(endpoint), prefix });
+        auto route = RegisteredRoute {
+            rstd::move(parts), rstd::move(methods), rstd::move(service), String {}
+        };
+        auto position = destination(route);
+        if (position.is_err()) return Err(position.unwrap_err());
+        if (! route.mounted && position->is_none()) route.allow = route.methods.allowed(options_);
+        add(rstd::move(route), rstd::move(position).unwrap());
         return Ok(empty {});
     }
-
-    auto resolve(const lihttpto::RequestHead& head, usize offset) const -> Option<PreparedRoute> {
+    auto resolve(const lihttpto::RequestHead& head, usize offset) const -> Option<Match> {
         const auto& target = head.line.resource;
         if (target.form != lihttpto::TargetForm::Origin &&
             target.form != lihttpto::TargetForm::Absolute)
             return None();
         RouteSegments path(target, offset, options_.path);
-        auto          method = head.line.method.as_str();
-        Option<usize> shape;
-        Option<usize> selected;
-        Option<usize> get;
-        Vec<ref<str>> allow;
-        auto          add = [&](ref<str> value) {
-            for (const auto& item : allow)
-                if (item == value) return;
-            allow.push(rstd::move(value));
-        };
-        for (usize index {}; index < routes_.len(); ++index) {
-            const auto& route = routes_[index];
-            if (! route_matches(route, path)) continue;
-            auto precedence = shape ? route_precedence(route, routes_[*shape]) : 1;
-            if (precedence < 0) continue;
-            if (precedence > 0) {
-                shape    = Some(index);
-                selected = None();
-                get      = None();
-                allow.clear();
-            }
-            if (route.prefix) {
-                selected = Some(index);
-                continue;
-            }
-            add(route.method->as_str());
-            if (options_.head_for_get && *route.method == "GET"_str) {
-                get = Some(index);
-                add("HEAD"_str);
-            }
-            if (*route.method == method) selected = Some(index);
+        Option<usize> index;
+        for (usize current {}; current < routes_.len(); ++current) {
+            const auto& route = routes_[current];
+            if (route_matches(route, path) &&
+                (! index || route_precedence(route, routes_[*index]) > 0))
+                index.insert(current);
         }
-        if (! shape) return None();
-        if (! selected && method == "HEAD"_str) selected = get;
-        if (selected) {
-            const auto& route = routes_[*selected];
-            return Some(prepare_route(route, path, route.endpoint.clone()));
-        }
-
-        const bool automatic_options = options_.automatic_options && method == "OPTIONS"_str;
-        if (method_fallback_.is_some() && ! automatic_options)
-            return Some(prepare_route(routes_[*shape], path, method_fallback_->clone()));
-
-        if (options_.automatic_options) add("OPTIONS"_str);
-        String methods;
-        for (const auto& item : allow) {
-            if (! methods.is_empty()) methods.push_str(", "_str);
-            methods.push_str(item);
-        }
-        return Some(PreparedRoute {
-            Endpoint::make([methods = rstd::move(methods),
-                            automatic_options](Request) -> rstd::async::coro<ResponseResult> {
-                Response response;
-                response.head.status =
-                    lihttpto::StatusCode::make(automatic_options ? u16(204) : u16(405)).unwrap();
-                response.head.headers.add("Allow"_str, methods.as_str()).unwrap();
-                co_return Ok(rstd::move(response));
-            }),
-            {},
-            {} });
-    }
-    static void bind(Request& request, Vec<RouteParameter> parameters, usize offset) {
-        for (auto& parameter : parameters) request.parameters_.push(rstd::move(parameter));
-        request.path_offset_ += offset;
+        if (! index) return None();
+        return Some(Match { *index, route_parameters(routes_[*index], path) });
     }
 
 public:
@@ -285,44 +361,44 @@ public:
     explicit Router(RouterOptions options): options_(options) {}
 
     // Finish registration before sharing the router between concurrent calls.
+    auto route(ref<str> pattern, MethodRouter methods) -> Result<empty, RouteError> {
+        return insert(pattern, rstd::move(methods), None());
+    }
     auto route(ref<str> method, ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
-        if (lihttpto::Method::parse(method).is_err()) return Err(RouteError::InvalidMethod);
-        return insert(pattern, Some(String::make(method)), rstd::move(endpoint), false);
+        return route(pattern, on(method, rstd::move(endpoint)));
     }
     auto get(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
-        return route("GET"_str, pattern, rstd::move(endpoint));
+        return route(pattern, liserveto::get(rstd::move(endpoint)));
     }
     auto post(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
-        return route("POST"_str, pattern, rstd::move(endpoint));
+        return route(pattern, liserveto::post(rstd::move(endpoint)));
     }
     auto mount(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
-        return insert(pattern, None(), rstd::move(endpoint), true);
+        return insert(pattern, MethodRouter {}, Some(rstd::move(endpoint)));
     }
     auto nest(ref<str> pattern, Router router) -> Result<empty, RouteError> {
         return mount(pattern, rstd::move(router).into_endpoint());
     }
+    auto merge(Router other) -> Result<empty, RouteError> {
+        if (options_ != other.options_) return Err(RouteError::IncompatibleOptions);
+        if (fallback_ && other.fallback_) return Err(RouteError::FallbackConflict);
+
+        Vec<Option<usize>> destinations;
+        for (const auto& route : other.routes_) {
+            auto position = destination(route);
+            if (position.is_err()) return Err(position.unwrap_err());
+            destinations.push(rstd::move(position).unwrap());
+        }
+        for (usize i {}; i < other.routes_.len(); ++i)
+            add(rstd::move(other.routes_[i]), destinations[i]);
+        if (other.fallback_) fallback_ = other.fallback_.take();
+        return Ok(empty {});
+    }
     void fallback(Endpoint endpoint) { fallback_ = Some(rstd::move(endpoint)); }
     void method_not_allowed_fallback(Endpoint endpoint) {
-        method_fallback_ = Some(rstd::move(endpoint));
-    }
-    // A selected endpoint is bound to this request method and target. A path miss leaves
-    // ownership with the caller even when this Router has an ordinary fallback.
-    auto select_endpoint(const lihttpto::RequestHead& head) const -> Option<Endpoint> {
-        auto selected = resolve(head, usize());
-        if (selected.is_none()) return None();
-        return Some(Endpoint::make([selected = rstd::move(selected).unwrap(),
-                                    method   = String::make(head.line.method.as_str()),
-                                    target   = String::make(head.line.target.as_str())](
-                                       Request request) -> rstd::async::coro<ResponseResult> {
-            if (request.path_offset_ != usize() || request.target() != target.as_str() ||
-                request.head().line.method.as_str() != method.as_str())
-                co_return Err(Error { ErrorKind::InvalidRequest });
-            Vec<RouteParameter> parameters;
-            for (const auto& parameter : selected.parameters)
-                parameters.push({ parameter.name.clone(), parameter.value.clone() });
-            bind(request, rstd::move(parameters), selected.path_offset);
-            co_return co_await selected.endpoint.call(rstd::move(request));
-        }));
+        for (auto& route : routes_)
+            if (! route.mounted && ! route.methods.fallback_)
+                route.methods.fallback_.insert(endpoint.clone());
     }
     auto into_endpoint() && -> Endpoint {
         return Endpoint::make(
@@ -331,16 +407,37 @@ public:
             });
     }
     auto call(Request request) const -> rstd::async::coro<ResponseResult> {
-        auto selected = resolve(request.head(), request.path_offset_);
-        if (selected.is_none()) {
-            if (fallback_.is_some()) co_return co_await fallback_->call(rstd::move(request));
+        auto matched = resolve(request.head(), request.path_offset_);
+        if (! matched) {
+            if (fallback_) co_return co_await fallback_->call(rstd::move(request));
             Response missing;
             missing.head.status = lihttpto::StatusCode::make(u16(404)).unwrap();
             co_return Ok(rstd::move(missing));
         }
-        auto match = rstd::move(selected).unwrap();
-        bind(request, rstd::move(match.parameters), match.path_offset);
-        co_return co_await match.endpoint.call(rstd::move(request));
+
+        const auto& route = routes_[matched->index];
+        if (route.mounted) {
+            request.path_offset_ += route.parts.len();
+            co_return co_await route.mounted->call(rstd::move(request));
+        }
+
+        auto method   = request.head().line.method.as_str();
+        auto endpoint = route.methods.find(method);
+        if (! endpoint && options_.head_for_get && method == "HEAD"_str)
+            endpoint = route.methods.find("GET"_str);
+        const bool automatic_options = options_.automatic_options && method == "OPTIONS"_str;
+        if (! endpoint && ! automatic_options) endpoint = route.methods.fallback_.as_ref();
+        if (endpoint) {
+            for (auto& parameter : matched->parameters)
+                request.parameters_.push(rstd::move(parameter));
+            co_return co_await endpoint->call(rstd::move(request));
+        }
+
+        Response response;
+        response.head.status =
+            lihttpto::StatusCode::make(automatic_options ? u16(204) : u16(405)).unwrap();
+        response.head.headers.add("Allow"_str, route.allow.as_str()).unwrap();
+        co_return Ok(rstd::move(response));
     }
 };
 } // namespace liserveto

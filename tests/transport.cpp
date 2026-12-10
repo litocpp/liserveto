@@ -95,106 +95,83 @@ TEST(Transport, WriteFailurePreservesCauseAndClosesConnection) {
     EXPECT_TRUE(runtime.block_on(failed_write(wire.clone())));
 }
 
-struct MigratingMemoryHandler {
-    liserveto::Endpoint endpoint;
-    int*                selections;
-    int*                legacy_calls;
-    const void**        selected_path;
-    auto select_endpoint(const lihttpto::RequestHead& head) const -> Option<liserveto::Endpoint> {
-        ++*selections;
-        if (head.line.resource.escaped_path.as_str() != "/new"_str) return None();
-        *selected_path = head.line.resource.escaped_path.as_str().as_bytes().as_raw_ptr();
-        return Some(endpoint.clone());
-    }
-    auto operator()(liserveto::BasicConnection<MemoryIO>& connection,
-                    const lihttpto::RequestHead&          head,
-                    const liserveto::Shutdown&) const
-        -> rstd::async::coro<Result<empty, liserveto::ConnectionError>> {
-        ++*legacy_calls;
-        EXPECT_EQ(head.line.target.as_str(), "/old"_str);
-        lihttpto::Response response;
-        response.body = Bytes::copy_from_slice("old"_bytes);
-        co_return co_await connection.respond(response);
-    }
-};
-TEST(EndpointTransport, SelectedEndpointAndLegacyHandlerShareParsedPipeline) {
+TEST(EndpointTransport, RoutedEndpointsShareParsedPipeline) {
     using namespace liserveto;
-    auto wire = SharedMemoryWire::make();
-    wire->lock().unwrap()->input =
-        Bytes::copy_from_slice("POST /new HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc"
-                               "GET /old HTTP/1.1\r\nHost: x\r\n\r\n"
-                               "GET /new HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"_bytes);
-    int         selections {}, legacy_calls {}, calls {}, completed {};
-    const void* selected_path {};
-    auto        peer = rstd::net::SocketAddr::ipv4_loopback(u16(4321));
-    auto endpoint    = Endpoint::make([&](Request request) -> rstd::async::coro<ResponseResult> {
-        ++calls;
-        EXPECT_TRUE(request.head().line.resource.escaped_path.as_str().as_bytes().as_raw_ptr() ==
-                    selected_path);
+    auto wire                    = SharedMemoryWire::make();
+    wire->lock().unwrap()->input = Bytes::copy_from_slice(
+        "POST /items/first?view=raw HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc"
+        "GET /status HTTP/1.1\r\nHost: x\r\n\r\n"
+        "GET /items/last HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"_bytes);
+    int  item_calls {}, status_calls {}, completed {};
+    auto peer     = rstd::net::SocketAddr::ipv4_loopback(u16(4321));
+    auto finished = [&completed](const ResponseReport& report) {
+        EXPECT_EQ(report.outcome, ResponseOutcome::Complete);
+        ++completed;
+    };
+    auto   item   = Endpoint::make([&](Request request) -> rstd::async::coro<ResponseResult> {
+        const bool first = ++item_calls == 1;
+        EXPECT_EQ(request.target(), first ? "/items/first?view=raw"_str : "/items/last"_str);
+        EXPECT_TRUE(request.parameter("id"_str) == Some(first ? "first"_bytes : "last"_bytes));
         EXPECT_TRUE(request.peer == Some(peer));
         EXPECT_FALSE(request.shutdown.requested());
         auto collected = co_await request.collect(u64(3));
         EXPECT_TRUE(collected.is_ok());
         if (collected.is_err()) co_return Err(Error { ErrorKind::Body });
-        EXPECT_TRUE(collected->data.as_slice() == (calls == 1 ? "abc"_bytes : ""_bytes));
-        auto response = Response::bytes(Bytes::copy_from_slice("new"_bytes));
-        response.on_finish([&](const ResponseReport& report) {
-            EXPECT_EQ(report.outcome, ResponseOutcome::Complete);
-            ++completed;
-        });
+        EXPECT_TRUE(collected->data.as_slice() == (first ? "abc"_bytes : ""_bytes));
+        auto response = Response::bytes(Bytes::copy_from_slice("item"_bytes));
+        response.on_finish(finished);
         co_return Ok(rstd::move(response));
     });
-    auto handler     = rstd::sync::Arc<MigratingMemoryHandler>::make(MigratingMemoryHandler {
-        rstd::move(endpoint), &selections, &legacy_calls, &selected_path });
-    auto runtime     = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto   status = Endpoint::make([&](Request request) -> rstd::async::coro<ResponseResult> {
+        ++status_calls;
+        EXPECT_EQ(request.target(), "/status"_str);
+        EXPECT_TRUE(request.parameter("id"_str).is_none());
+        EXPECT_TRUE(request.peer == Some(peer));
+        EXPECT_FALSE(request.shutdown.requested());
+        auto response = Response::bytes(Bytes::copy_from_slice("status"_bytes));
+        response.on_finish(finished);
+        co_return Ok(rstd::move(response));
+    });
+    Router router;
+    router.route("/items/{id}"_str, get(item.clone()).post(rstd::move(item))).unwrap();
+    router.route("/status"_str, get(rstd::move(status))).unwrap();
+    auto handler = rstd::sync::Arc<Router>::make(rstd::move(router));
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     EXPECT_TRUE(runtime.block_on(serve_connection(MemoryIO { wire.clone() },
                                                   rstd::move(handler),
                                                   Shutdown::make().unwrap(),
                                                   {},
                                                   Some(peer))));
-    EXPECT_EQ(selections, 3);
-    EXPECT_EQ(calls, 2);
-    EXPECT_EQ(legacy_calls, 1);
-    EXPECT_EQ(completed, 2);
+    EXPECT_EQ(item_calls, 2);
+    EXPECT_EQ(status_calls, 1);
+    EXPECT_EQ(completed, 3);
     auto output_guard = wire->lock().unwrap();
     auto output       = rstd::str_::from_utf8(output_guard->output.as_slice()).unwrap();
-    EXPECT_TRUE(output.contains("\r\n\r\nnewHTTP/1.1 200 "_str));
-    EXPECT_TRUE(output.contains("\r\n\r\noldHTTP/1.1 200 "_str));
-    EXPECT_TRUE(output.ends_with("\r\n\r\nnew"_str));
+    EXPECT_TRUE(output.contains("\r\n\r\nitemHTTP/1.1 200 "_str));
+    EXPECT_TRUE(output.contains("\r\n\r\nstatusHTTP/1.1 200 "_str));
+    EXPECT_TRUE(output.ends_with("\r\n\r\nitem"_str));
 }
-TEST(EndpointTransport, SelectedEndpointErrorUsesStandardRejectionAndCloses) {
+TEST(EndpointTransport, EndpointErrorUsesStandardRejectionAndCloses) {
     using namespace liserveto;
     auto wire                    = SharedMemoryWire::make();
     wire->lock().unwrap()->input = Bytes::copy_from_slice(
-        "GET /new HTTP/1.1\r\nHost: x\r\n\r\nGET /old HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
-    int         selections {}, legacy_calls {};
-    const void* selected_path {};
-    auto        endpoint = Endpoint::make([](Request) -> rstd::async::coro<ResponseResult> {
-        co_return Err(Error { ErrorKind::InvalidRequest });
-    });
-    auto        handler  = rstd::sync::Arc<MigratingMemoryHandler>::make(MigratingMemoryHandler {
-        rstd::move(endpoint), &selections, &legacy_calls, &selected_path });
+        "GET /first HTTP/1.1\r\nHost: x\r\n\r\nGET /second HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
+    int  calls {};
+    auto handler = rstd::sync::Arc<Endpoint>::make(
+        Endpoint::make([&calls](Request request) -> rstd::async::coro<ResponseResult> {
+            ++calls;
+            EXPECT_EQ(request.target(), "/first"_str);
+            co_return Err(Error { ErrorKind::InvalidRequest });
+        }));
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     EXPECT_TRUE(runtime.block_on(serve_connection(
         MemoryIO { wire.clone() }, rstd::move(handler), Shutdown::make().unwrap(), {})));
-    EXPECT_EQ(selections, 1);
-    EXPECT_EQ(legacy_calls, 0);
+    EXPECT_EQ(calls, 1);
     auto output_guard = wire->lock().unwrap();
     auto output       = rstd::str_::from_utf8(output_guard->output.as_slice()).unwrap();
     EXPECT_TRUE(output.starts_with("HTTP/1.1 400 "_str));
     EXPECT_TRUE(output.contains("Connection: close\r\n"_str));
 }
-struct DirectMemoryHandler {
-    liserveto::Endpoint endpoint;
-    int*                selections;
-    auto call(liserveto::Request request) const -> rstd::async::coro<liserveto::ResponseResult> {
-        co_return co_await endpoint.call(rstd::move(request));
-    }
-    auto select_endpoint(const lihttpto::RequestHead&) const -> Option<liserveto::Endpoint> {
-        ++*selections;
-        return None();
-    }
-};
 TEST(EndpointTransport, ConnectionFailureDoesNotStartResponseOrReuseInput) {
     using namespace liserveto;
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
@@ -208,20 +185,19 @@ TEST(EndpointTransport, ConnectionFailureDoesNotStartResponseOrReuseInput) {
     for (usize index {}; index < errors.len(); ++index) {
         auto wire                    = SharedMemoryWire::make();
         wire->lock().unwrap()->input = Bytes::copy_from_slice(
-            "GET /new HTTP/1.1\r\nHost: x\r\n\r\nGET /old HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
-        int                     selections {}, legacy_calls {};
-        const void*             selected_path {};
+            "GET /first HTTP/1.1\r\nHost: x\r\n\r\nGET /second HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
+        int                     calls {};
         Option<RequestLifetime> lifetime;
-        auto endpoint = Endpoint::make([&](Request request) -> rstd::async::coro<ResponseResult> {
-            lifetime.insert(request.lifetime.clone());
-            co_return Err(Error { ErrorKind::Connection, errors[index] });
-        });
-        auto handler  = rstd::sync::Arc<MigratingMemoryHandler>::make(MigratingMemoryHandler {
-            rstd::move(endpoint), &selections, &legacy_calls, &selected_path });
+        auto                    handler = rstd::sync::Arc<Endpoint>::make(Endpoint::make(
+            [&, error = errors[index]](Request request) -> rstd::async::coro<ResponseResult> {
+                ++calls;
+                EXPECT_EQ(request.target(), "/first"_str);
+                lifetime.insert(request.lifetime.clone());
+                co_return Err(Error { ErrorKind::Connection, error });
+            }));
         EXPECT_FALSE(runtime.block_on(serve_connection(
             MemoryIO { wire.clone() }, rstd::move(handler), Shutdown::make().unwrap(), {})));
-        EXPECT_EQ(selections, 1);
-        EXPECT_EQ(legacy_calls, 0);
+        EXPECT_EQ(calls, 1);
         EXPECT_TRUE(wire->lock().unwrap()->output.is_empty());
         ASSERT_TRUE(lifetime.is_some());
         auto report = lifetime->report();
@@ -229,23 +205,21 @@ TEST(EndpointTransport, ConnectionFailureDoesNotStartResponseOrReuseInput) {
         EXPECT_EQ(report->outcome, outcomes[index]);
     }
 }
-TEST(EndpointTransport, DirectEndpointTakesPrecedenceOverSelector) {
+TEST(EndpointTransport, DirectEndpointHandlesRequest) {
     using namespace liserveto;
     auto wire = SharedMemoryWire::make();
     wire->lock().unwrap()->input =
         Bytes::copy_from_slice("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"_bytes);
-    int  calls {}, selections {};
-    auto endpoint = Endpoint::make([&](Request) -> rstd::async::coro<ResponseResult> {
-        ++calls;
-        co_return Ok(Response {});
-    });
-    auto handler  = rstd::sync::Arc<DirectMemoryHandler>::make(
-        DirectMemoryHandler { rstd::move(endpoint), &selections });
+    int  calls {};
+    auto handler = rstd::sync::Arc<Endpoint>::make(
+        Endpoint::make([&calls](Request) -> rstd::async::coro<ResponseResult> {
+            ++calls;
+            co_return Ok(Response {});
+        }));
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     EXPECT_TRUE(runtime.block_on(serve_connection(
         MemoryIO { wire.clone() }, rstd::move(handler), Shutdown::make().unwrap(), {})));
     EXPECT_EQ(calls, 1);
-    EXPECT_EQ(selections, 0);
 }
 
 struct DeferredRequestState {
@@ -320,66 +294,48 @@ TEST(EndpointTransport, DeferredCleanupDelaysNormalAndCancelledCompletion) {
     EXPECT_EQ(bound.unwrap_err().kind().code, rstd::io::error::ErrorKind::NotConnected);
 }
 
-struct SelectedCancellationState {
+struct EndpointCancellationState {
     rstd::sync::atomic::Atomic<bool> started { false };
     rstd::sync::atomic::Atomic<int>  endpoint_dropped { 0 }, body_dropped { 0 }, completed { 0 };
 };
-struct SelectedEndpointHold {
-    rstd::sync::Arc<SelectedCancellationState> state;
-    explicit SelectedEndpointHold(rstd::sync::Arc<SelectedCancellationState> state)
+struct CancellingEndpointHold {
+    rstd::sync::Arc<EndpointCancellationState> state;
+    explicit CancellingEndpointHold(rstd::sync::Arc<EndpointCancellationState> state)
         : state(rstd::move(state)) {}
-    ~SelectedEndpointHold() { (void)state->endpoint_dropped.fetch_add(1); }
+    ~CancellingEndpointHold() { (void)state->endpoint_dropped.fetch_add(1); }
 };
-struct PendingSelectedBody {
+struct PendingEndpointBody {
     using Item = liserveto::BodyItem;
-    rstd::sync::Arc<SelectedCancellationState> state;
-    explicit PendingSelectedBody(rstd::sync::Arc<SelectedCancellationState> state)
+    rstd::sync::Arc<EndpointCancellationState> state;
+    explicit PendingEndpointBody(rstd::sync::Arc<EndpointCancellationState> state)
         : state(rstd::move(state)) {}
-    PendingSelectedBody(PendingSelectedBody&&) noexcept = default;
-    ~PendingSelectedBody() {
+    PendingEndpointBody(PendingEndpointBody&&) noexcept = default;
+    ~PendingEndpointBody() {
         if (state) (void)state->body_dropped.fetch_add(1);
     }
-    auto poll_next(mut_ref<PendingSelectedBody> self, Context&)
+    auto poll_next(mut_ref<PendingEndpointBody> self, Context&)
         -> Poll<Option<liserveto::BodyItem>> {
         self->state->started.store(true);
         return Poll<Option<liserveto::BodyItem>>::Pending();
     }
 };
-struct CancellingSelectedHandler {
-    rstd::sync::Arc<SelectedCancellationState> state;
-    auto select_endpoint(const lihttpto::RequestHead&) const -> Option<liserveto::Endpoint> {
-        auto endpoint = liserveto::Endpoint::make(
-            [hold = Box<SelectedEndpointHold>::make(state.clone()), state = state.clone()](
-                liserveto::Request) -> rstd::async::coro<liserveto::ResponseResult> {
-                EXPECT_EQ(hold->state->endpoint_dropped.load(), 0);
-                auto response = liserveto::Response::stream(
-                    liserveto::Body::from_stream(PendingSelectedBody(state.clone())));
-                response.on_finish(
-                    [state = state.clone()](const liserveto::ResponseReport& report) {
-                        EXPECT_EQ(report.outcome, liserveto::ResponseOutcome::Cancelled);
-                        EXPECT_EQ(state->body_dropped.load(), 1);
-                        (void)state->completed.fetch_add(1);
-                    });
-                co_return Ok(rstd::move(response));
-            });
-        return Some(rstd::move(endpoint));
-    }
-    auto operator()(liserveto::BasicConnection<MemoryIO>&,
-                    const lihttpto::RequestHead&,
-                    const liserveto::Shutdown&) const
-        -> rstd::async::coro<Result<empty, liserveto::ConnectionError>> {
-        ADD_FAILURE();
-        co_return Ok(empty {});
-    }
-};
-auto cancel_selected_endpoint(rstd::sync::Arc<SelectedCancellationState> state)
-    -> rstd::async::coro<bool> {
+auto cancel_endpoint(rstd::sync::Arc<EndpointCancellationState> state) -> rstd::async::coro<bool> {
     using namespace liserveto;
     auto wire = SharedMemoryWire::make();
     wire->lock().unwrap()->input =
         Bytes::copy_from_slice("GET / HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
-    auto handler = rstd::sync::Arc<CancellingSelectedHandler>::make(
-        CancellingSelectedHandler { state.clone() });
+    auto handler = rstd::sync::Arc<Endpoint>::make(
+        Endpoint::make([hold  = Box<CancellingEndpointHold>::make(state.clone()),
+                        state = state.clone()](Request) -> rstd::async::coro<ResponseResult> {
+            EXPECT_EQ(hold->state->endpoint_dropped.load(), 0);
+            auto response = Response::stream(Body::from_stream(PendingEndpointBody(state.clone())));
+            response.on_finish([state = state.clone()](const ResponseReport& report) {
+                EXPECT_EQ(report.outcome, ResponseOutcome::Cancelled);
+                EXPECT_EQ(state->body_dropped.load(), 1);
+                (void)state->completed.fetch_add(1);
+            });
+            co_return Ok(rstd::move(response));
+        }));
     auto task = ConnectionTask::spawn(
         MemoryIO { wire.clone() }, rstd::move(handler), Shutdown::make().unwrap());
     for (int index = 0; index < 100 && ! state->started.load(); ++index)
@@ -390,10 +346,10 @@ auto cancel_selected_endpoint(rstd::sync::Arc<SelectedCancellationState> state)
     auto result = co_await rstd::future::by_ref(task);
     co_return result.is_err() && result.unwrap_err().is_aborted();
 }
-TEST(EndpointTransport, SelectedEndpointCancellationWaitsForBodyAndObserver) {
-    auto state   = rstd::sync::Arc<SelectedCancellationState>::make();
+TEST(EndpointTransport, EndpointCancellationWaitsForBodyAndObserver) {
+    auto state   = rstd::sync::Arc<EndpointCancellationState>::make();
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
-    EXPECT_TRUE(runtime.block_on(cancel_selected_endpoint(state.clone())));
+    EXPECT_TRUE(runtime.block_on(cancel_endpoint(state.clone())));
     EXPECT_EQ(state->endpoint_dropped.load(), 1);
     EXPECT_EQ(state->body_dropped.load(), 1);
     EXPECT_EQ(state->completed.load(), 1);

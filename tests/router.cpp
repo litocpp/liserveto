@@ -20,7 +20,8 @@ auto router_text(ref<str> value) -> Endpoint {
 }
 TEST(Router, RegistrationErrorsAndMethodDispatch) {
     Router router;
-    router.get("/users/{id}"_str, router_text("id"_str)).unwrap();
+    router.route("/users/{id}"_str, get(router_text("id"_str)).post(router_text("post"_str)))
+        .unwrap();
     EXPECT_EQ(router.get("/users/{id}"_str, router_text("again"_str)).unwrap_err(),
               RouteError::Duplicate);
     EXPECT_EQ(router.post("/users/{name}"_str, router_text("name"_str)).unwrap_err(),
@@ -29,6 +30,13 @@ TEST(Router, RegistrationErrorsAndMethodDispatch) {
               RouteError::InvalidPattern);
     EXPECT_EQ(router.get("/a/{id}/{id}"_str, router_text("bad"_str)).unwrap_err(),
               RouteError::ParameterConflict);
+    EXPECT_EQ(
+        router.route("/repeated"_str, get(router_text("first"_str)).get(router_text("second"_str)))
+            .unwrap_err(),
+        RouteError::Duplicate);
+    EXPECT_EQ(
+        router.route("/bad-method"_str, on("bad method"_str, router_text("bad"_str))).unwrap_err(),
+        RouteError::InvalidMethod);
     router.get("/users/new"_str, router_text("new"_str)).unwrap();
     auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     auto response = runtime.block_on(router.call(router_request("/users/new"_str))).unwrap();
@@ -37,13 +45,13 @@ TEST(Router, RegistrationErrorsAndMethodDispatch) {
     auto wrong =
         runtime.block_on(router.call(router_request("/users/new"_str, "POST"_str))).unwrap();
     EXPECT_EQ(wrong.head.status.value(), u16(405));
-    EXPECT_EQ(*wrong.head.headers.get_unique_text("Allow"_str).unwrap(), "GET, HEAD, OPTIONS"_str);
+    EXPECT_EQ(*wrong.head.headers.get_unique_text("Allow"_str).unwrap(), "GET, HEAD"_str);
     auto head =
         runtime.block_on(router.call(router_request("/users/new"_str, "HEAD"_str))).unwrap();
     EXPECT_EQ(head.head.status.value(), u16(200));
     auto options =
         runtime.block_on(router.call(router_request("/users/new"_str, "OPTIONS"_str))).unwrap();
-    EXPECT_EQ(options.head.status.value(), u16(204));
+    EXPECT_EQ(options.head.status.value(), u16(405));
     auto missing = runtime.block_on(router.call(router_request("/missing"_str))).unwrap();
     EXPECT_EQ(missing.head.status.value(), u16(404));
 }
@@ -172,7 +180,7 @@ TEST(Router, AsteriskTargetDoesNotAliasRootPath) {
               "asterisk"_str.as_bytes());
 }
 
-TEST(Router, HeadSelectionUsesWinningShapeAndBindsMethodFallback) {
+TEST(Router, DispatchUsesWinningShapeAndBindsMethodFallback) {
     Router router({ .head_for_get = false, .automatic_options = false });
     auto   executed = false;
     router.get("/{*tail}"_str, router_text("catch-all"_str)).unwrap();
@@ -195,23 +203,17 @@ TEST(Router, HeadSelectionUsesWinningShapeAndBindsMethodFallback) {
 
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     for (auto method : array<ref<str>, 3> { "HEAD"_str, "OPTIONS"_str, "PATCH"_str }) {
-        auto request  = router_request("/objects/a%2Fb?q=value"_str, method);
-        auto endpoint = router.select_endpoint(request.head()).unwrap();
-        EXPECT_EQ(runtime.block_on(endpoint.call(rstd::move(request))).unwrap().head.status.value(),
-                  u16(403));
+        auto result =
+            runtime.block_on(router.call(router_request("/objects/a%2Fb?q=value"_str, method)));
+        EXPECT_EQ(result.unwrap().head.status.value(), u16(403));
     }
     EXPECT_FALSE(executed);
-    auto selected =
-        router.select_endpoint(router_request("/objects/a%2Fb"_str, "HEAD"_str).head()).unwrap();
-    auto mismatch = runtime.block_on(selected.call(router_request("/objects/a%2Fb"_str)));
-    EXPECT_EQ(mismatch.unwrap_err().kind, ErrorKind::InvalidRequest);
-    EXPECT_TRUE(router.select_endpoint(router_request("*"_str, "OPTIONS"_str).head()).is_none());
     auto missed = runtime.block_on(router.call(router_request("*"_str, "OPTIONS"_str))).unwrap();
     EXPECT_EQ(runtime.block_on(missed.body.collect(u64(20))).unwrap().data.as_slice(),
               "path-fallback"_str.as_bytes());
 }
 
-TEST(Router, EscapedSelectionPreservesLiteralsAndCapturesAcrossNestedMounts) {
+TEST(Router, EscapedPathsPreserveLiteralsAndCapturesAcrossNestedMounts) {
     Router child({ .path = RoutePath::Escaped });
     child.get("/"_str, router_text("root"_str)).unwrap();
     child
@@ -227,12 +229,12 @@ TEST(Router, EscapedSelectionPreservesLiteralsAndCapturesAcrossNestedMounts) {
     Router router({ .path = RoutePath::Escaped });
     router.nest("/api"_str, rstd::move(child)).unwrap();
 
-    auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
-    auto request  = router_request("/api/content/a%2Fb/%25/end/"_str);
-    auto endpoint = router.select_endpoint(request.head()).unwrap();
-    EXPECT_TRUE(runtime.block_on(endpoint.call(rstd::move(request))).is_ok());
-    EXPECT_TRUE(
-        router.select_endpoint(router_request("/%61pi/content/value"_str).head()).is_none());
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto request = router_request("/api/content/a%2Fb/%25/end/"_str);
+    EXPECT_TRUE(runtime.block_on(router.call(rstd::move(request))).is_ok());
+    auto wrong_prefix =
+        runtime.block_on(router.call(router_request("/%61pi/content/value"_str))).unwrap();
+    EXPECT_EQ(wrong_prefix.head.status.value(), u16(404));
     auto encoded =
         runtime.block_on(router.call(router_request("/api/%63ontent/value"_str))).unwrap();
     EXPECT_EQ(encoded.head.status.value(), u16(404));
@@ -241,4 +243,93 @@ TEST(Router, EscapedSelectionPreservesLiteralsAndCapturesAcrossNestedMounts) {
         EXPECT_EQ(runtime.block_on(result.body.collect(u64(10))).unwrap().data.as_slice(),
                   "root"_str.as_bytes());
     }
+}
+
+TEST(Router, MergeCombinesMethodsAndKeepsPathFallbacksScoped) {
+    auto   reject = router_text("method-fallback"_str);
+    Router reads;
+    reads.route("/objects/{id}"_str, get(router_text("read"_str)).fallback(reject.clone()))
+        .unwrap();
+    Router writes;
+    writes
+        .route("/objects/{id}"_str,
+               post(router_text("create"_str))
+                   .patch(router_text("update"_str))
+                   .head(router_text("head"_str))
+                   .options(router_text("options"_str)))
+        .unwrap();
+    writes.route("/objects/static"_str, get(router_text("literal"_str))).unwrap();
+    writes.fallback(router_text("path-fallback"_str));
+    reads.merge(rstd::move(writes)).unwrap();
+
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto call    = [&](ref<str> path, ref<str> method) {
+        return runtime.block_on(reads.call(router_request(path, method))).unwrap();
+    };
+    auto read = call("/objects/item"_str, "GET"_str);
+    EXPECT_EQ(runtime.block_on(read.body.collect(u64(32))).unwrap().data.as_slice(),
+              "read"_str.as_bytes());
+    auto changed = call("/objects/item"_str, "PATCH"_str);
+    EXPECT_EQ(runtime.block_on(changed.body.collect(u64(32))).unwrap().data.as_slice(),
+              "update"_str.as_bytes());
+    auto head = call("/objects/item"_str, "HEAD"_str);
+    EXPECT_EQ(runtime.block_on(head.body.collect(u64(32))).unwrap().data.as_slice(),
+              "head"_str.as_bytes());
+    auto opts = call("/objects/item"_str, "OPTIONS"_str);
+    EXPECT_EQ(runtime.block_on(opts.body.collect(u64(32))).unwrap().data.as_slice(),
+              "options"_str.as_bytes());
+    auto rejected = call("/objects/item"_str, "DELETE"_str);
+    EXPECT_EQ(runtime.block_on(rejected.body.collect(u64(32))).unwrap().data.as_slice(),
+              "method-fallback"_str.as_bytes());
+
+    auto literal = call("/objects/static"_str, "POST"_str);
+    EXPECT_EQ(literal.head.status.value(), u16(405));
+    EXPECT_EQ(*literal.head.headers.get_unique_text("Allow"_str).unwrap(), "GET, HEAD"_str);
+    auto missing = call("/objects/"_str, "GET"_str);
+    EXPECT_EQ(runtime.block_on(missing.body.collect(u64(32))).unwrap().data.as_slice(),
+              "path-fallback"_str.as_bytes());
+}
+
+TEST(Router, MergeConflictsPreserveTheReceivingRouter) {
+    Router router;
+    router.route("/objects/{id}"_str, get(router_text("read"_str))).unwrap();
+    Router conflicting;
+    conflicting.route("/new"_str, get(router_text("new"_str))).unwrap();
+    conflicting
+        .route("/objects/{id}"_str, post(router_text("post"_str)).get(router_text("duplicate"_str)))
+        .unwrap();
+    EXPECT_EQ(router.merge(rstd::move(conflicting)).unwrap_err(), RouteError::Duplicate);
+
+    Router wrong_parameters;
+    wrong_parameters.route("/objects/{key}"_str, post(router_text("key"_str))).unwrap();
+    EXPECT_EQ(router.merge(rstd::move(wrong_parameters)).unwrap_err(),
+              RouteError::ParameterConflict);
+
+    Router separate;
+    separate.route("/objects/{key}/child"_str, post(router_text("child"_str))).unwrap();
+    EXPECT_TRUE(router.merge(rstd::move(separate)).is_ok());
+    EXPECT_EQ(router.merge(Router({ .path = RoutePath::Escaped })).unwrap_err(),
+              RouteError::IncompatibleOptions);
+
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto missing = runtime.block_on(router.call(router_request("/new"_str))).unwrap();
+    EXPECT_EQ(missing.head.status.value(), u16(404));
+    auto post =
+        runtime.block_on(router.call(router_request("/objects/item"_str, "POST"_str))).unwrap();
+    EXPECT_EQ(post.head.status.value(), u16(405));
+
+    Router scoped_fallback;
+    scoped_fallback.route("/objects/{id}"_str, MethodRouter {}.fallback(router_text("first"_str)))
+        .unwrap();
+    EXPECT_TRUE(router.merge(rstd::move(scoped_fallback)).is_ok());
+    Router method_conflict;
+    method_conflict.route("/objects/{id}"_str, MethodRouter {}.fallback(router_text("second"_str)))
+        .unwrap();
+    EXPECT_EQ(router.merge(rstd::move(method_conflict)).unwrap_err(), RouteError::FallbackConflict);
+
+    router.fallback(router_text("first"_str));
+    Router fallback_conflict;
+    fallback_conflict.fallback(router_text("second"_str));
+    EXPECT_EQ(router.merge(rstd::move(fallback_conflict)).unwrap_err(),
+              RouteError::FallbackConflict);
 }
