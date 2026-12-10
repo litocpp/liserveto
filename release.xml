@@ -1,3 +1,19 @@
+<release version="0.1.4" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Route requests using the Method type.</li>
+      <li>Add delete_ registration for DELETE handlers.</li>
+      <li>Add MethodRouter for method-specific routing.</li>
+      <li>Allow routers to merge their route tables.</li>
+      <li>Add JSON endpoints.</li>
+      <li>Add route registration macros.</li>
+      <li>Accept custom Headers in response factory methods.</li>
+      <li>Pass the WebSocket allocator through HTTP upgrades.</li>
+      <li>Preserve the underlying causes in ConnectionError.</li>
+      <li>Return HTTP connection ownership when releasing an IncomingBody.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.3" date="2026-11-23">
   <description>
     <ul>

@@ -41,8 +41,7 @@ TcpTransport::TcpTransport(UpgradedConnection           connection,
 auto TcpTransport::make(UpgradedConnection           connection,
                         rstd::time::Duration         timeout,
                         Option<rstd::time::Duration> idle_timeout,
-                        SharedAllocator              allocator)
-    -> WebSocketResult<TcpTransport> {
+                        SharedAllocator              allocator) -> WebSocketResult<TcpTransport> {
     if (timeout.is_zero() || (idle_timeout.is_some() && idle_timeout->is_zero()))
         return Err(WebSocketError::Timeout);
     auto read  = rstd::async::Notify::make();
@@ -60,8 +59,7 @@ auto TcpTransport::read() -> coro<WebSocketResult<Bytes>> {
     if (cancelled_->load()) co_return Err(WebSocketError::Cancelled);
     if (! pending_.is_empty()) co_return Ok(rstd::exchange(pending_, Bytes {}));
     auto reading = [&]() -> coro<WebSocketResult<Bytes>> {
-        auto buffer   =
-            rstd::bytes::BytesMut::with_capacity_in(usize(16384), allocator_.clone());
+        auto buffer   = rstd::bytes::BytesMut::with_capacity_in(usize(16384), allocator_.clone());
         auto selected = co_await rstd::async::select(rstd::async::io::read(stream_, buffer),
                                                      cancel_read_.notified());
         if (selected.is_right()) co_return Err(WebSocketError::Cancelled);
@@ -191,18 +189,17 @@ auto WebSocketUpgrade::open_socket(UpgradedStream                     stream,
                                    WebSocketOptions                   options,
                                    rstd::time::Duration               io_timeout,
                                    Option<rstd::time::Duration>       idle_timeout,
-                                   SharedAllocator                    allocator)
-    -> Result<WebSocket, BodyError> {
-    auto driver = WebSocketConnection<UpgradedTransport>::start(
-        UpgradedTransport { rstd::move(stream),
-                            Shutdown::make().unwrap(),
-                            io_timeout,
-                            idle_timeout,
-                            allocator.clone() },
-        Role::Server,
-        options,
-        protocol.clone(),
-        rstd::move(allocator));
+                                   SharedAllocator allocator) -> Result<WebSocket, BodyError> {
+    auto driver =
+        WebSocketConnection<UpgradedTransport>::start(UpgradedTransport { rstd::move(stream),
+                                                                          Shutdown::make().unwrap(),
+                                                                          io_timeout,
+                                                                          idle_timeout,
+                                                                          allocator.clone() },
+                                                      Role::Server,
+                                                      options,
+                                                      protocol.clone(),
+                                                      rstd::move(allocator));
     if (driver.is_err()) return Err(BodyError::Io);
     return Ok(WebSocket(rstd::move(driver).unwrap(), rstd::move(cleanup)));
 }

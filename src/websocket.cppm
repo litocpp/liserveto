@@ -31,11 +31,10 @@ public:
     static auto make(UpgradedConnection   connection,
                      rstd::time::Duration timeout = rstd::time::Duration::from_secs(u64(30)),
                      Option<rstd::time::Duration> idle_timeout = {},
-                     SharedAllocator              allocator    = {})
-        -> WebSocketResult<TcpTransport>;
-    auto read() -> coro<WebSocketResult<Bytes>>;
-    auto write(Bytes bytes) -> coro<WebSocketResult<usize>>;
-    void cancel();
+                     SharedAllocator              allocator = {}) -> WebSocketResult<TcpTransport>;
+    auto        read() -> coro<WebSocketResult<Bytes>>;
+    auto        write(Bytes bytes) -> coro<WebSocketResult<usize>>;
+    void        cancel();
 };
 struct ServerConnectFailure {
     Option<HandshakeError>  handshake;
@@ -92,8 +91,7 @@ class WebSocketUpgrade {
                                 WebSocketOptions                   options,
                                 rstd::time::Duration               io_timeout,
                                 Option<rstd::time::Duration>       idle_timeout,
-                                SharedAllocator                    allocator)
-        -> Result<WebSocket, BodyError>;
+                                SharedAllocator allocator) -> Result<WebSocket, BodyError>;
     WebSocketUpgrade(UpgradePermit   permit,
                      ServerHandshake handshake,
                      Shutdown        shutdown,
@@ -113,12 +111,12 @@ public:
             SharedAllocator {}, rstd::move(handler), options, io_timeout, idle_timeout);
     }
     template<class H>
-    auto
-    accept_in(SharedAllocator              allocator,
-              H                            handler,
-              WebSocketOptions             options      = {},
-              rstd::time::Duration         io_timeout   = rstd::time::Duration::from_secs(u64(30)),
-              Option<rstd::time::Duration> idle_timeout = {}) && -> Result<Response, HandshakeError> {
+    auto accept_in(
+        SharedAllocator              allocator,
+        H                            handler,
+        WebSocketOptions             options      = {},
+        rstd::time::Duration         io_timeout   = rstd::time::Duration::from_secs(u64(30)),
+        Option<rstd::time::Duration> idle_timeout = {}) && -> Result<Response, HandshakeError> {
         if (io_timeout.is_zero() || (idle_timeout.is_some() && idle_timeout->is_zero()) ||
             options.receive_messages == usize() || options.receive_bytes == usize())
             return Err(HandshakeError::Upgrade());
@@ -171,15 +169,14 @@ public:
             }
         };
         auto headers = handshake_.headers().clone();
-        auto action =
-            Action { rstd::move(handler),
-                     options,
-                     io_timeout,
-                     idle_timeout,
-                     rstd::move(allocator),
-                     rstd::move(handshake_),
-                     shutdown_.clone(),
-                     lifetime_.clone() };
+        auto action  = Action { rstd::move(handler),
+                                options,
+                                io_timeout,
+                                idle_timeout,
+                                rstd::move(allocator),
+                                rstd::move(handshake_),
+                                shutdown_.clone(),
+                                lifetime_.clone() };
         auto response =
             Response::on_upgrade(rstd::move(permit_),
                                  lihttpto::UpgradeProtocol::make("websocket"_str).unwrap(),
