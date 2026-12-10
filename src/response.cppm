@@ -87,14 +87,14 @@ public:
         return *this;
     }
     ~Response() { finish({ ResponseOutcome::Cancelled }); }
-    static auto bytes(Bytes bytes) -> Response {
-        Response result;
-        result.content_length = Some(u64(bytes.len().to_primitive()));
-        result.body           = Body::from_bytes(rstd::move(bytes));
-        return result;
+    static auto bytes(Bytes bytes, lihttpto::Headers headers = {}) -> Response {
+        auto length = u64(bytes.len().to_primitive());
+        return stream(Body::from_bytes(rstd::move(bytes)), Some(length), rstd::move(headers));
     }
-    static auto stream(Body body, Option<u64> length = {}) -> Response {
+    static auto stream(Body body, Option<u64> length = {}, lihttpto::Headers headers = {})
+        -> Response {
         Response result;
+        result.head.headers   = rstd::move(headers);
         result.body           = rstd::move(body);
         result.content_length = length;
         return result;

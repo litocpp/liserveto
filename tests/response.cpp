@@ -75,6 +75,39 @@ auto round_trip(rstd::net::TcpListener& listener, rstd::net::SocketAddr address,
 }
 } // namespace
 
+TEST(Response, BytesAcceptsHeaders) {
+    Headers headers;
+    headers.add("Content-Type"_str, "text/plain"_str).unwrap();
+    auto response = liserveto::Response::bytes(
+        rstd::bytes::Bytes::copy_from_slice("hello"_str.as_bytes()), rstd::move(headers));
+    EXPECT_EQ(response.head.status.value(), u16(200));
+    EXPECT_EQ(*response.head.headers.get_unique_text("content-type"_str).unwrap(),
+              "text/plain"_str);
+    EXPECT_EQ(response.content_length.unwrap(), u64(5));
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    EXPECT_EQ(runtime.block_on(response.body.collect(u64(5))).unwrap().data.as_slice(),
+              "hello"_str.as_bytes());
+}
+
+TEST(Response, StreamAcceptsHeaders) {
+    Headers headers;
+    headers.add("X-Content-Type-Options"_str, "nosniff"_str).unwrap();
+    auto data = rstd::bytes::Bytes::copy_from_slice("chunk"_str.as_bytes());
+    auto body =
+        Body::from_stream(rstd::stream::once(BodyItem(Ok(BodyFrame::Data(rstd::move(data))))));
+    auto response =
+        liserveto::Response::stream(rstd::move(body), Some(u64(5)), rstd::move(headers));
+    EXPECT_EQ(response.head.status.value(), u16(200));
+    EXPECT_EQ(*response.head.headers.get_unique_text("x-content-type-options"_str).unwrap(),
+              "nosniff"_str);
+    EXPECT_EQ(response.content_length.unwrap(), u64(5));
+    EXPECT_FALSE(response.close_after);
+    EXPECT_FALSE(response.long_lived);
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    EXPECT_EQ(runtime.block_on(response.body.collect(u64(5))).unwrap().data.as_slice(),
+              "chunk"_str.as_bytes());
+}
+
 TEST(Response, EncodesManagedFramingAndHeadMetadata) {
     auto response = make_response();
     auto encoded  = encode_response_head(response, "HEAD"_str, Version::Http10, true);
