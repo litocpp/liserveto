@@ -130,10 +130,10 @@ struct Gated {
     Gated(rstd::async::Notify first, rstd::async::Notify second)
         : entered(rstd::move(first)), release(rstd::move(second)) {}
     struct Guard {
-        Gated& owner;
+        const Gated& owner;
         ~Guard() { (void)owner.dropped.fetch_add(1); }
     };
-    auto operator()(Connection& connection, const RequestHead&, const Shutdown&)
+    auto operator()(Connection& connection, const RequestHead&, const Shutdown&) const
         -> rstd::async::coro<Result<empty, ConnectionError>> {
         Guard guard { *this };
         (void)entered.notifier().notify();

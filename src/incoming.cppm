@@ -8,8 +8,8 @@ using rstd::task::Context;
 using alloc::boxed::Box;
 
 struct IncomingState {
-    rstd::sync::atomic::Atomic<bool> active { true };
-    rstd::sync::atomic::Atomic<bool> complete { false };
+    rstd::sync::atomic::Atomic<bool>   active { true };
+    rstd::sync::atomic::Atomic<bool>   complete { false };
     rstd::sync::Mutex<liserveto::Body> source;
 };
 template<class IO>
@@ -39,7 +39,7 @@ struct IncomingFrames {
         pending = None();
         if (connection) *returned->lock().unwrap() = connection.take();
     }
-    auto                                        requires_input() const -> bool {
+    auto requires_input() const -> bool {
         auto owner = state.upgrade();
         return owner && ! owner->complete.load();
     }
@@ -123,7 +123,7 @@ public:
     template<class IO>
     static auto from_connection(Box<BasicConnection<IO>> connection)
         -> rstd::tuple<IncomingBody, IncomingConnection<IO>> {
-        auto state = Arc<IncomingState>::make();
+        auto state    = Arc<IncomingState>::make();
         auto returned = Arc<ReturnedConnection<IO>>::make(None<Box<BasicConnection<IO>>>());
         state->complete.store(connection->body_complete());
         auto source =
@@ -133,7 +133,7 @@ public:
                              IncomingConnection<IO>(rstd::move(returned)) };
     }
     static auto from_body(Body body) -> IncomingBody {
-        auto state    = Arc<IncomingState>::make();
+        auto state                     = Arc<IncomingState>::make();
         *state->source.lock().unwrap() = rstd::move(body);
         return IncomingBody(rstd::move(state));
     }

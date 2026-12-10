@@ -171,3 +171,74 @@ TEST(Router, AsteriskTargetDoesNotAliasRootPath) {
     EXPECT_EQ(runtime.block_on(handled.body.collect(u64(32))).unwrap().data.as_slice(),
               "asterisk"_str.as_bytes());
 }
+
+TEST(Router, HeadSelectionUsesWinningShapeAndBindsMethodFallback) {
+    Router router({ .head_for_get = false, .automatic_options = false });
+    auto   executed = false;
+    router.get("/{*tail}"_str, router_text("catch-all"_str)).unwrap();
+    router
+        .get("/objects/{id}"_str, Endpoint::make([&](Request) -> rstd::async::coro<ResponseResult> {
+                 executed = true;
+                 co_return Ok(Response {});
+             }))
+        .unwrap();
+    router.fallback(router_text("path-fallback"_str));
+    router.method_not_allowed_fallback(
+        Endpoint::make([](Request request) -> rstd::async::coro<ResponseResult> {
+            auto id = request.parameter("id"_str);
+            if (id.is_none() || *id != "a/b"_str.as_bytes() || ! request.take_body().is_ok())
+                co_return Err(Error { ErrorKind::Internal });
+            Response response;
+            response.head.status = lihttpto::StatusCode::make(u16(403)).unwrap();
+            co_return Ok(rstd::move(response));
+        }));
+
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    for (auto method : array<ref<str>, 3> { "HEAD"_str, "OPTIONS"_str, "PATCH"_str }) {
+        auto request  = router_request("/objects/a%2Fb?q=value"_str, method);
+        auto endpoint = router.select_endpoint(request.head()).unwrap();
+        EXPECT_EQ(runtime.block_on(endpoint.call(rstd::move(request))).unwrap().head.status.value(),
+                  u16(403));
+    }
+    EXPECT_FALSE(executed);
+    auto selected =
+        router.select_endpoint(router_request("/objects/a%2Fb"_str, "HEAD"_str).head()).unwrap();
+    auto mismatch = runtime.block_on(selected.call(router_request("/objects/a%2Fb"_str)));
+    EXPECT_EQ(mismatch.unwrap_err().kind, ErrorKind::InvalidRequest);
+    EXPECT_TRUE(router.select_endpoint(router_request("*"_str, "OPTIONS"_str).head()).is_none());
+    auto missed = runtime.block_on(router.call(router_request("*"_str, "OPTIONS"_str))).unwrap();
+    EXPECT_EQ(runtime.block_on(missed.body.collect(u64(20))).unwrap().data.as_slice(),
+              "path-fallback"_str.as_bytes());
+}
+
+TEST(Router, EscapedSelectionPreservesLiteralsAndCapturesAcrossNestedMounts) {
+    Router child({ .path = RoutePath::Escaped });
+    child.get("/"_str, router_text("root"_str)).unwrap();
+    child
+        .get("/content/{id}/{*tail}"_str,
+             Endpoint::make([](Request request) -> rstd::async::coro<ResponseResult> {
+                 if (request.parameter("id"_str) != Some("a%2Fb"_str.as_bytes()) ||
+                     request.parameter("tail"_str) != Some("%25/end/"_str.as_bytes()) ||
+                     request.path_segment(usize(1)) != "a/b"_str.as_bytes())
+                     co_return Err(Error { ErrorKind::Internal });
+                 co_return Ok(Response {});
+             }))
+        .unwrap();
+    Router router({ .path = RoutePath::Escaped });
+    router.nest("/api"_str, rstd::move(child)).unwrap();
+
+    auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto request  = router_request("/api/content/a%2Fb/%25/end/"_str);
+    auto endpoint = router.select_endpoint(request.head()).unwrap();
+    EXPECT_TRUE(runtime.block_on(endpoint.call(rstd::move(request))).is_ok());
+    EXPECT_TRUE(
+        router.select_endpoint(router_request("/%61pi/content/value"_str).head()).is_none());
+    auto encoded =
+        runtime.block_on(router.call(router_request("/api/%63ontent/value"_str))).unwrap();
+    EXPECT_EQ(encoded.head.status.value(), u16(404));
+    for (auto target : array<ref<str>, 2> { "/api"_str, "/api/"_str }) {
+        auto result = runtime.block_on(router.call(router_request(target))).unwrap();
+        EXPECT_EQ(runtime.block_on(result.body.collect(u64(10))).unwrap().data.as_slice(),
+                  "root"_str.as_bytes());
+    }
+}

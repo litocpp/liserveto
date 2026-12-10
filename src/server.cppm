@@ -59,15 +59,15 @@ auto dispatch_endpoint(alloc::boxed::Box<BasicConnection<IO>>& connection,
                        Option<rstd::net::SocketAddr>           peer,
                        Arc<ConnectionCleanup>                  cleanup) -> rstd::async::coro<bool> {
     RequestCompletion completion(cleanup.clone());
-    auto              permit   = connection->upgrade_permit();
-    auto [incoming, returned]  = IncomingBody::from_connection(rstd::move(connection));
-    auto              scope    = incoming.scope();
-    auto              request  = Request(rstd::move(head),
-                                         rstd::move(incoming),
-                                         shutdown.clone(),
-                                         peer,
-                                         completion.lifetime.clone(),
-                                         rstd::move(permit));
+    auto              permit  = connection->upgrade_permit();
+    auto [incoming, returned] = IncomingBody::from_connection(rstd::move(connection));
+    auto scope                = incoming.scope();
+    auto request              = Request(rstd::move(head),
+                                        rstd::move(incoming),
+                                        shutdown.clone(),
+                                        peer,
+                                        completion.lifetime.clone(),
+                                        rstd::move(permit));
     completion.attach(request);
     auto response = co_await handler.call(rstd::move(request));
     scope.expire();

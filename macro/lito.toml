@@ -1,0 +1,9 @@
+[package]
+name = "liserveto-macro"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+standard = "c++23"
+
+[pmacro]
+module = "liserveto.macro"
+sources = ["src/lib.cppm"]

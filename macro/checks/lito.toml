@@ -1,0 +1,40 @@
+[package]
+name = "liserveto-macro-tests"
+
+[[test]]
+name = "liserveto-macro-routes"
+sources = ["routes.cpp"]
+link-stdlib = false
+
+[dependencies]
+liserveto = { path = "../..", features = ["json"] }
+liserveto-macro = { path = ".." }
+rstd-serde = "0.1.12"
+rstd-macro = "0.1.17"
+rstd-nostd = { version = "0.1.9", usage = "link" }
+
+[compile-test]
+
+[[compile-test.cases]]
+name = "Route.InvalidArguments"
+source = "invalid_arguments.cpp"
+outcome = "failure"
+diagnostic-contains = ["liserveto route requires method and pattern string literals"]
+
+[[compile-test.cases]]
+name = "Route.InvalidDeclaration"
+source = "invalid_declaration.cpp"
+outcome = "failure"
+diagnostic-contains = ["liserveto route requires a named namespace-scope Endpoint factory"]
+
+[[compile-test.cases]]
+name = "Route.InvalidFactoryResult"
+source = "invalid_factory_result.cpp"
+outcome = "failure"
+diagnostic-contains = ["liserveto route factory must return liserveto::Endpoint"]
+
+[[compile-test.cases]]
+name = "Route.OverloadedFactory"
+source = "overloaded_factory.cpp"
+outcome = "failure"
+diagnostic-contains = ["reference to overloaded function could not be resolved"]

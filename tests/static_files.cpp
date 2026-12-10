@@ -19,17 +19,18 @@ struct StaticWire {
     Bytes    input;
     BytesMut output;
 };
+using SharedStaticWire = Arc<rstd::sync::Mutex<StaticWire>>;
 struct StaticIO {
-    Arc<StaticWire> wire;
-    auto            poll_read(mut_ref<StaticIO> self, Context&, BytesMut& output)
+    SharedStaticWire wire;
+    auto             poll_read(mut_ref<StaticIO> self, Context&, BytesMut& output)
         -> Poll<rstd::io::Result<usize>> {
-        auto input = rstd::exchange(self->wire->input, Bytes {});
+        auto input = rstd::exchange(self->wire->lock().unwrap()->input, Bytes {});
         output.put_slice(input.as_slice());
         return Poll<rstd::io::Result<usize>>::Ready(Ok(input.len()));
     }
     auto poll_write(mut_ref<StaticIO> self, Context&, const Bytes& input)
         -> Poll<rstd::io::Result<usize>> {
-        self->wire->output.put_slice(input.as_slice());
+        self->wire->lock().unwrap()->output.put_slice(input.as_slice());
         return Poll<rstd::io::Result<usize>>::Ready(Ok(input.len()));
     }
     auto poll_flush(mut_ref<StaticIO>, Context&) -> Poll<rstd::io::Result<empty>> {
@@ -39,11 +40,11 @@ struct StaticIO {
         return Poll<rstd::io::Result<empty>>::Ready(Ok(empty {}));
     }
 };
-auto static_wire(ref<str> target, ref<str> method, ref<str> headers) -> Arc<StaticWire> {
-    auto wire = Arc<StaticWire>::make();
+auto static_wire(ref<str> target, ref<str> method, ref<str> headers) -> SharedStaticWire {
+    auto wire = SharedStaticWire::make();
     auto text = rstd::format(
         "{} {} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n", method, target, headers);
-    wire->input = Bytes::copy_from_slice(text.as_str().as_bytes());
+    wire->lock().unwrap()->input = Bytes::copy_from_slice(text.as_str().as_bytes());
     return wire;
 }
 auto static_exchange(rstd::async::Runtime& runtime,
@@ -56,7 +57,7 @@ auto static_exchange(rstd::async::Runtime& runtime,
                                                   Arc<Endpoint>::make(handler.clone()),
                                                   Shutdown::make().unwrap(),
                                                   {})));
-    return String::make(rstd::str_::from_utf8(wire->output.as_slice()).unwrap());
+    return String::make(rstd::str_::from_utf8(wire->lock().unwrap()->output.as_slice()).unwrap());
 }
 auto static_tag(ref<str> response) -> String {
     for (;;) {

@@ -64,8 +64,8 @@ TEST(Body, BoxedSourceKeepsPendingStateAcrossWaitCancellationAndBodyMove) {
 }
 
 struct ClosingState {
-    int  polls {}, releases {};
-    bool ready {}, failed {};
+    rstd::sync::atomic::Atomic<int>  polls { 0 }, releases { 0 };
+    rstd::sync::atomic::Atomic<bool> ready { false }, failed { false };
 };
 struct ClosingBody {
     using Item = BodyItem;
@@ -73,18 +73,19 @@ struct ClosingBody {
     ClosingBody(rstd::sync::Arc<ClosingState> value): state(rstd::move(value)) {}
     ClosingBody(ClosingBody&&) noexcept = default;
     ~ClosingBody() {
-        if (state) ++state->releases;
+        if (state) (void)state->releases.fetch_add(1);
     }
     auto poll_next(mut_ref<ClosingBody>, rstd::task::Context&) -> rstd::task::Poll<Option<Item>> {
         return rstd::task::Poll<Option<Item>>::Ready(None());
     }
     auto poll_close(mut_ref<ClosingBody> self, rstd::task::Context&)
         -> rstd::task::Poll<Result<empty, BodyError>> {
-        ++self->state->polls;
-        if (! self->state->ready) return rstd::task::Poll<Result<empty, BodyError>>::Pending();
+        (void)self->state->polls.fetch_add(1);
+        if (! self->state->ready.load())
+            return rstd::task::Poll<Result<empty, BodyError>>::Pending();
         return rstd::task::Poll<Result<empty, BodyError>>::Ready(
-            self->state->failed ? Result<empty, BodyError>(Err(BodyError::Io))
-                                : Result<empty, BodyError>(Ok(empty {})));
+            self->state->failed.load() ? Result<empty, BodyError>(Err(BodyError::Io))
+                                       : Result<empty, BodyError>(Ok(empty {})));
     }
 };
 TEST(Body, EofWaitsForCloseAndCloseFailureIsReportedOnce) {
@@ -92,13 +93,13 @@ TEST(Body, EofWaitsForCloseAndCloseFailureIsReportedOnce) {
     auto body  = Body::from_stream(ClosingBody(state.clone()));
     auto cx    = rstd::task::Context(rstd::task::Waker::noop());
     EXPECT_TRUE(rstd::future::poll_next(body, cx).is_pending());
-    EXPECT_EQ(state->releases, 0);
-    state->ready  = true;
-    state->failed = true;
-    auto last     = rstd::move(rstd::future::poll_next(body, cx)).take();
+    EXPECT_EQ(state->releases.load(), 0);
+    state->failed.store(true);
+    state->ready.store(true);
+    auto last = rstd::move(rstd::future::poll_next(body, cx)).take();
     EXPECT_TRUE(last.is_some());
     if (last.is_some()) EXPECT_EQ(last->unwrap_err(), BodyError::Io);
-    EXPECT_EQ(state->releases, 1);
+    EXPECT_EQ(state->releases.load(), 1);
     EXPECT_TRUE(rstd::move(rstd::future::poll_next(body, cx)).take().is_none());
 }
 TEST(Body, ResponseCloseRetainsWaitAcrossCancellationAndMove) {
@@ -107,7 +108,7 @@ TEST(Body, ResponseCloseRetainsWaitAcrossCancellationAndMove) {
     int  notified {};
     response.on_finish([&](const ResponseReport& report) {
         EXPECT_EQ(report.outcome, ResponseOutcome::SourceError);
-        EXPECT_EQ(state->releases, 1);
+        EXPECT_EQ(state->releases.load(), 1);
         ++notified;
     });
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
@@ -115,10 +116,10 @@ TEST(Body, ResponseCloseRetainsWaitAcrossCancellationAndMove) {
     EXPECT_TRUE(runtime.block_on(rstd::async::timeout(rstd::move(waiting), rstd::time::Duration {}))
                     .is_err());
     EXPECT_EQ(notified, 0);
-    auto moved    = rstd::move(response);
-    state->ready  = true;
-    state->failed = true;
-    auto result   = runtime.block_on(moved.close({ ResponseOutcome::Complete }));
+    auto moved = rstd::move(response);
+    state->failed.store(true);
+    state->ready.store(true);
+    auto result = runtime.block_on(moved.close({ ResponseOutcome::Complete }));
     EXPECT_TRUE(result.is_err());
     EXPECT_EQ(notified, 1);
     EXPECT_TRUE(runtime.block_on(moved.close()).is_ok());

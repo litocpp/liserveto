@@ -18,9 +18,9 @@ struct LifecycleEventState {
 template<class T>
 class LifecycleWait {
     using Sender = typename LifecycleEventState<T>::Sender;
-    Arc<LifecycleEventState<T>>          state_;
-    Arc<Sender>                          sender_;
-    rstd::async::oneshot::Receiver<T>    receiver_;
+    Arc<LifecycleEventState<T>>       state_;
+    Arc<Sender>                       sender_;
+    rstd::async::oneshot::Receiver<T> receiver_;
 
 public:
     using Output = Result<T, rstd::async::oneshot::Canceled>;
@@ -43,7 +43,7 @@ public:
     auto clone() const -> LifecycleEvent { return LifecycleEvent(state_.clone()); }
     auto value() const -> Option<T> { return state_->fields.lock().unwrap()->value; }
     auto wait() const -> LifecycleWait<T> {
-        auto pair = rstd::async::oneshot::channel<T>();
+        auto      pair   = rstd::async::oneshot::channel<T>();
         auto      sender = Arc<Sender>::make(rstd::move(pair.template get<0>()));
         Option<T> ready;
         {

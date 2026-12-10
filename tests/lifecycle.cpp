@@ -29,7 +29,7 @@ TEST(Lifecycle, ShutdownBroadcastsAndLateWaitersObservePersistentStop) {
 struct RetainedWork {
     rstd::sync::atomic::Atomic<bool> entered { false }, release { false }, finished { false };
     rstd::sync::atomic::Atomic<bool> dropped { false }, premature { false };
-    Option<RequestLifetime>          lifetime;
+    rstd::sync::Mutex<Option<RequestLifetime>> lifetime;
 };
 struct RetainedResource {
     rstd::sync::Arc<RetainedWork> work;
@@ -65,7 +65,7 @@ auto retain_cancelled_work() -> rstd::async::coro<bool> {
     auto work     = rstd::sync::Arc<RetainedWork>::make();
     auto endpoint = Endpoint::make([work = work.clone()](
                                        Request request) -> rstd::async::coro<ResponseResult> {
-        work->lifetime.insert(request.lifetime.clone());
+        work->lifetime.lock().unwrap()->insert(request.lifetime.clone());
         request.cleanup().unwrap().retain(rstd::sync::Arc<RetainedResource>::make(work.clone()));
         auto result = co_await request.run_blocking([work = work.clone()] {
             work->entered.store(true);
@@ -83,11 +83,12 @@ auto retain_cancelled_work() -> rstd::async::coro<bool> {
     task.abort();
     auto premature = co_await rstd::async::timeout(rstd::future::by_ref(task),
                                                    rstd::time::Duration::from_millis(u64(1)));
-    auto held      = ! work->dropped.load() && work->lifetime->report().is_none();
+    auto held      = ! work->dropped.load() &&
+                     work->lifetime.lock().unwrap()->as_ref().unwrap().report().is_none();
     work->release.store(true);
     if (premature.is_ok()) co_return false;
     auto             joined = co_await rstd::future::by_ref(task);
-    auto             report = work->lifetime->report();
+    auto             report = work->lifetime.lock().unwrap()->as_ref().unwrap().report();
     co_return held&& joined.is_err() && joined.unwrap_err().is_aborted() && work->dropped.load() &&
         ! work->premature.load() && report.is_some() &&
         report->outcome == ResponseOutcome::Cancelled;

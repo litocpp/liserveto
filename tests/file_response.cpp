@@ -180,25 +180,22 @@ struct HeldFile {
         return Poll<Result<empty, BodyError>>::Ready(rstd::move(closed));
     }
 };
-struct FileWire {
+struct FileIO {
     Bytes    input;
     BytesMut output;
     bool     fail_write {};
-};
-struct FileIO {
-    rstd::sync::Arc<FileWire> wire;
-    auto                      poll_read(mut_ref<FileIO> self, Context&, BytesMut& output)
+    auto     poll_read(mut_ref<FileIO> self, Context&, BytesMut& output)
         -> Poll<rstd::io::Result<usize>> {
-        auto input = rstd::exchange(self->wire->input, Bytes {});
+        auto input = rstd::exchange(self->input, Bytes {});
         output.put_slice(input.as_slice());
         return Poll<rstd::io::Result<usize>>::Ready(Ok(input.len()));
     }
     auto poll_write(mut_ref<FileIO> self, Context&, const Bytes& input)
         -> Poll<rstd::io::Result<usize>> {
-        if (self->wire->fail_write)
+        if (self->fail_write)
             return Poll<rstd::io::Result<usize>>::Ready(Err(rstd::io::error::Error::from_kind(
                 rstd::io::error::ErrorKind { rstd::io::error::ErrorKind::BrokenPipe })));
-        self->wire->output.put_slice(input.as_slice());
+        self->output.put_slice(input.as_slice());
         return Poll<rstd::io::Result<usize>>::Ready(Ok(input.len()));
     }
     auto poll_flush(mut_ref<FileIO>, Context&) -> Poll<rstd::io::Result<empty>> {
@@ -230,10 +227,9 @@ auto abort_file_connection(FileResponse prepared, int raw, int& notified)
             });
             co_return Ok(rstd::move(response));
         });
-    auto wire = rstd::sync::Arc<FileWire>::make();
-    wire->input =
+    auto input =
         Bytes::copy_from_slice("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"_bytes);
-    auto task = ConnectionTask::spawn(FileIO { wire.clone() },
+    auto task = ConnectionTask::spawn(FileIO { rstd::move(input), {} },
                                       rstd::sync::Arc<Endpoint>::make(rstd::move(endpoint)),
                                       Shutdown::make().unwrap());
     co_await polled.notified();
@@ -284,12 +280,10 @@ TEST(FileResponse, HeaderWriteFailureClosesUnstartedFileBeforeNotification) {
     int  raw {}, notified {};
     auto prepared = prepared_file(path.as_path(), raw);
     auto endpoint = file_endpoint(rstd::move(prepared), raw, notified, ResponseOutcome::WriteError);
-    auto wire     = rstd::sync::Arc<FileWire>::make();
-    wire->input   = Bytes::copy_from_slice("GET / HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
-    wire->fail_write = true;
-    auto runtime     = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto input    = Bytes::copy_from_slice("GET / HTTP/1.1\r\nHost: x\r\n\r\n"_bytes);
+    auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     EXPECT_FALSE(
-        runtime.block_on(serve_connection(FileIO { wire.clone() },
+        runtime.block_on(serve_connection(FileIO { rstd::move(input), {}, true },
                                           rstd::sync::Arc<Endpoint>::make(rstd::move(endpoint)),
                                           Shutdown::make().unwrap(),
                                           {})));

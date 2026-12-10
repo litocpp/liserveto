@@ -76,4 +76,29 @@ TEST(JsonEndpoint, CallerParseOptionsRejectDuplicateKeysAndIntegerOverflow) {
     auto compatible = make(R"({"value":1,"value":2})"_str);
     EXPECT_TRUE(runtime.block_on(read_json(compatible, u64(128))).is_ok());
 }
+TEST(JsonEndpoint, ObjectMediaTypePolicyAndHandlerShareOneBody) {
+    lihttpto::RequestHeadDecoder decoder;
+    decoder
+        .feed("POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/json; charset=utf-8\r\n"
+              "Content-Type: text/plain\r\n\r\n"_str.as_bytes())
+        .unwrap();
+    auto request = Request(decoder.take().unwrap(),
+                           IncomingBody::from_body(Body::from_bytes(
+                               rstd::bytes::Bytes::copy_from_slice("{}"_str.as_bytes()))),
+                           Shutdown::make().unwrap());
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    EXPECT_EQ(runtime.block_on(read_json_object(request, { u64(8) })).unwrap_err().kind,
+              ErrorKind::InvalidRequest);
+    auto endpoint = json_endpoint<rstd::json::Value>(
+        { u64(8), {}, JsonContentType::First },
+        [](const Request&, rstd::json::Value value) -> rstd::async::coro<ResponseResult> {
+            co_return Ok(json_response(value));
+        },
+        [](Error error) -> ResponseResult {
+            return Err(error);
+        });
+    auto response = runtime.block_on(endpoint.call(rstd::move(request))).unwrap();
+    EXPECT_EQ(runtime.block_on(response.body.collect(u64(8))).unwrap().data.as_slice(),
+              "{}"_str.as_bytes());
+}
 #endif

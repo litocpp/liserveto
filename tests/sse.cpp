@@ -57,11 +57,15 @@ enum class SseNetworkMode
     PeerClosed
 };
 struct SseNetworkState {
-    Shutdown                pending;
-    Option<RequestLifetime> lifetime;
-    int                     released {}, notified {}, polls {};
-    usize                   reads {}, pending_reads {};
+    Shutdown                                   pending;
+    rstd::sync::Mutex<Option<RequestLifetime>> lifetime;
+    rstd::sync::atomic::Atomic<int>            released { 0 }, notified { 0 }, polls { 0 };
+    rstd::sync::atomic::Atomic<usize>          reads { usize() }, pending_reads { usize() };
     explicit SseNetworkState(Shutdown signal): pending(rstd::move(signal)) {}
+    auto request_lifetime() const -> RequestLifetime {
+        auto current = lifetime.lock().unwrap();
+        return current->as_ref().unwrap().clone();
+    }
 };
 struct SseNetworkEvents {
     using Item = EventItem;
@@ -71,17 +75,18 @@ struct SseNetworkEvents {
         : state(rstd::move(owner)), error(fail) {}
     SseNetworkEvents(SseNetworkEvents&&) noexcept = default;
     ~SseNetworkEvents() {
-        if (state) ++state->released;
+        if (state) (void)state->released.fetch_add(1);
     }
     auto poll_next(mut_ref<SseNetworkEvents> self, rstd::task::Context&)
         -> rstd::task::Poll<Option<Item>> {
         using Poll = rstd::task::Poll<Option<Item>>;
-        ++self->state->polls;
+        (void)self->state->polls.fetch_add(1);
         if (! rstd::exchange(self->sent, true))
             return Poll::Ready(
                 Some(Item(Ok(lihttpto::ServerEvent { {}, String::make("one"_str), {} }))));
         if (self->error) return Poll::Ready(Some(Item(Err(BodyError::Source))));
-        if (! self->state->pending.requested()) self->state->pending_reads = self->state->reads;
+        if (! self->state->pending.requested())
+            self->state->pending_reads.store(self->state->reads.load());
         self->state->pending.request_stop().unwrap();
         return Poll::Pending();
     }
@@ -92,7 +97,7 @@ struct SseNetworkIO {
     bool                             fail_write {}, wrote {};
     auto poll_read(mut_ref<SseNetworkIO> self, rstd::task::Context& cx, BytesMut& bytes)
         -> rstd::task::Poll<rstd::io::Result<usize>> {
-        ++self->state->reads;
+        (void)self->state->reads.fetch_add(usize(1));
         return rstd::async::io::poll_read(self->stream, cx, bytes);
     }
     auto poll_write(mut_ref<SseNetworkIO> self, rstd::task::Context& cx, const Bytes& bytes)
@@ -123,7 +128,7 @@ auto sse_network(SseNetworkMode mode) -> rstd::async::coro<bool> {
     auto state    = rstd::sync::Arc<SseNetworkState>::make(Shutdown::make().unwrap());
     auto endpoint = Endpoint::make(
         [state = state.clone(), mode](Request request) -> rstd::async::coro<ResponseResult> {
-            state->lifetime.insert(request.lifetime.clone());
+            state->lifetime.lock().unwrap()->insert(request.lifetime.clone());
             SseOptions options;
             if (mode == SseNetworkMode::PeerClosed)
                 options.idle_timeout = Some(rstd::time::Duration::from_millis(u64(50)));
@@ -132,15 +137,15 @@ auto sse_network(SseNetworkMode mode) -> rstd::async::coro<bool> {
                              request.shutdown,
                              options);
             response.on_finish([state = state.clone(), mode](const ResponseReport& report) {
-                EXPECT_EQ(state->released, 1);
-                EXPECT_TRUE(state->lifetime->report().is_some());
+                EXPECT_EQ(state->released.load(), 1);
+                EXPECT_TRUE(state->request_lifetime().report().is_some());
                 auto expected = mode == SseNetworkMode::Shutdown      ? ResponseOutcome::Complete
                                 : mode == SseNetworkMode::SourceError ? ResponseOutcome::SourceError
                                 : mode == SseNetworkMode::WriteError  ? ResponseOutcome::WriteError
                                                                       : ResponseOutcome::Timeout;
                 EXPECT_EQ(report.outcome, expected);
                 EXPECT_EQ(report.bytes, mode == SseNetworkMode::WriteError ? u64() : u64(11));
-                ++state->notified;
+                (void)state->notified.fetch_add(1);
             });
             co_return Ok(rstd::move(response));
         });
@@ -173,7 +178,8 @@ auto sse_network(SseNetworkMode mode) -> rstd::async::coro<bool> {
         if (! stopped && text.contains("data: one\n\n"_str) &&
             (mode == SseNetworkMode::Shutdown || mode == SseNetworkMode::PeerClosed)) {
             if ((co_await state->pending.notified()).is_err()) co_return false;
-            if (state->released != 0 || state->lifetime->report().is_some()) co_return false;
+            if (state->released.load() != 0 || state->request_lifetime().report().is_some())
+                co_return false;
             stopped = true;
             if (mode == SseNetworkMode::PeerClosed) {
                 client = None();
@@ -183,14 +189,16 @@ auto sse_network(SseNetworkMode mode) -> rstd::async::coro<bool> {
         }
     }
     if (mode == SseNetworkMode::PeerClosed) {
-        auto report = co_await state->lifetime->finished();
+        auto lifetime = state->request_lifetime();
+        auto report   = co_await lifetime.finished();
         if (report.is_err() || report->outcome != ResponseOutcome::Timeout ||
-            state->reads != state->pending_reads)
+            state->reads.load() != state->pending_reads.load())
             co_return false;
     }
     auto joined = co_await rstd::move(task);
-    if (joined.is_err() || *joined != (mode == SseNetworkMode::Shutdown) || state->released != 1 ||
-        state->notified != 1 || state->lifetime->report().is_none())
+    if (joined.is_err() || *joined != (mode == SseNetworkMode::Shutdown) ||
+        state->released.load() != 1 || state->notified.load() != 1 ||
+        state->request_lifetime().report().is_none())
         co_return false;
     auto text = rstd::str_::from_utf8(output.as_slice()).unwrap();
     if (! text.starts_with("HTTP/1.1 200 "_str) ||
