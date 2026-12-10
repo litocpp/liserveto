@@ -370,7 +370,7 @@ TEST(RepresentationResponse, EndpointKeepsPartialHeadAndNotModifiedResponsesDeli
         metadata.length = u64(10);
         metadata.etag   = Some(lihttpto::EntityTag::parse("\"content\""_bytes).unwrap());
         co_return Ok(representation_response(
-            request.head().line.method.as_str(),
+            request.head().line.method.as_ref(),
             conditions,
             metadata,
             [&](lihttpto::ByteRange range) {

@@ -263,7 +263,7 @@ auto file_endpoint(FileResponse prepared, int raw, int& notified, ResponseOutcom
         auto file       = stored->lock().unwrap()->take();
         auto response = rstd::move(file)
                             .unwrap()
-                            .respond(request.head().line.method.as_str(), conditions, {}, usize(2))
+                            .respond(request.head().line.method.as_ref(), conditions, {}, usize(2))
                             .unwrap();
         response.on_finish([raw, &notified, outcome](const ResponseReport& report) {
             ++notified;

@@ -45,7 +45,8 @@ auto route(pmacro::AttributeInput input, pmacro::Context& context) noexcept -> M
     if ((*declaration)->after_item_export == pmacro::AfterItemExport::Required) source = "export ";
     source += "template<class... Args> auto register_";
     source += name;
-    source += "(::liserveto::Router& router, Args&&... args) { "
+    source += "(::liserveto::Router& router, Args&&... args) "
+              "-> ::rstd::Result<::rstd::empty, ::liserveto::RouteError> { "
               "using Factory [[maybe_unused]] = decltype(&";
     source += name;
     source += "); auto endpoint = (";
@@ -53,9 +54,11 @@ auto route(pmacro::AttributeInput input, pmacro::Context& context) noexcept -> M
     source += ")(static_cast<Args&&>(args)...); "
               "static_assert(::rstd::mtp::same_as<decltype(endpoint), ::liserveto::Endpoint>, "
               "\"liserveto route factory must return liserveto::Endpoint\"); "
-              "return router.route(::rstd::literals::operator\"\"_str<";
+              "auto method = ::lihttpto::Method::parse(::rstd::literals::operator\"\"_str<";
     source += args[0].spelling();
-    source += ">(), ::rstd::literals::operator\"\"_str<";
+    source +=
+        ">()); if (method.is_err()) return ::rstd::Err(::liserveto::RouteError::InvalidMethod); "
+        "return router.route(::rstd::move(method).unwrap(), ::rstd::literals::operator\"\"_str<";
     source += args[2].spelling();
     source += ">(), ::rstd::move(endpoint)); }";
 

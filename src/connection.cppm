@@ -118,7 +118,7 @@ class BasicConnection {
     Option<alloc::boxed::Box<RequestBodyDecoder>> body_;
     Option<rstd::sync::Arc<UpgradeOffer>>         upgrade_;
     UpgradeError                                  upgrade_error_ { UpgradeError::InvalidRequest };
-    String                                        method_;
+    Method                                        method_ { KnownMethod::Get };
     Version                                       version_ { Version::Http11 };
     bool                                          keep_alive_ {};
     bool                                          continue_pending_ {};
@@ -226,7 +226,7 @@ public:
                 rejection.status = u16(417);
                 auto written     = co_await write_response(*stream_,
                                                            rejection,
-                                                           head.line.method.as_str(),
+                                                           head.line.method.as_ref(),
                                                            head.line.version,
                                                            false,
                                                            limits_.write_timeout);
@@ -347,7 +347,7 @@ public:
         Operation operation { *this };
         bool      reuse   = keep_alive_ && ! close_after;
         auto      written = co_await write_response(
-            *stream_, response, method_.as_str(), version_, reuse, limits_.write_timeout);
+            *stream_, response, method_.as_ref(), version_, reuse, limits_.write_timeout);
         if (written.is_err()) co_return Err(response_error(rstd::move(written).unwrap_err()));
         body_ = None();
         if (reuse)
@@ -427,9 +427,8 @@ private:
         }
         bool unread = state_ == State::Body;
         bool reuse  = keep_alive_ && ! response.close_after && ! unread;
-        auto method = lihttpto::Method::parse(method_.as_str()).unwrap();
         auto made   = lihttpto::ResponseEncoder::make(response.head,
-                                                      method,
+                                                      method_,
                                                       version_,
                                                       response.content_length,
                                                       reuse,
@@ -571,7 +570,7 @@ public:
     auto begin_response(const StreamResponseHead& response)
         -> rstd::async::coro<Result<empty, ConnectionError>> {
         if (state_ != State::Ready) co_return Err(connection_error(ConnectionErrorKind::State));
-        auto head = encode_response_head(response, method_.as_str(), version_);
+        auto head = encode_response_head(response, method_.as_ref(), version_);
         if (head.is_err())
             co_return Err(response_error(ResponseWriteError { head.unwrap_err(), None() }));
         state_ = State::Writing;
@@ -580,7 +579,7 @@ public:
         rstd_co_try(
             co_await write_with_deadline(*stream_, *head, stream_started_, limits_.write_timeout),
             response_error);
-        stream_body_allowed_ = ! omit_response_body(response.status, method_.as_str());
+        stream_body_allowed_ = ! omit_response_body(response.status, method_.as_ref());
         stream_remaining_    = stream_body_allowed_ ? response.content_length : Some(u64());
         body_                = None();
         state_               = State::Streaming;

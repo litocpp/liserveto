@@ -3,6 +3,7 @@ export import :endpoint;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using lihttpto::KnownMethod;
 
 enum class RoutePartKind
 {
@@ -15,7 +16,7 @@ struct RoutePart {
     String        value;
 };
 struct MethodRoute {
-    String              method;
+    lihttpto::Method    method;
     liserveto::Endpoint endpoint;
 };
 
@@ -51,14 +52,14 @@ class MethodRouter {
     Option<Endpoint>   fallback_;
     Option<RouteError> error_;
 
-    auto find(ref<str> method) const -> Option<const Endpoint&> {
+    auto find(const lihttpto::Method& method) const -> Option<const Endpoint&> {
         for (const auto& route : methods_)
-            if (route.method.as_str() == method) return Some<const Endpoint&>(route.endpoint);
+            if (route.method == method) return Some<const Endpoint&>(route.endpoint);
         return None();
     }
     auto merge_error(const MethodRouter& other) const -> Option<RouteError> {
         for (const auto& route : other.methods_)
-            if (find(route.method.as_str())) return Some(RouteError::Duplicate);
+            if (find(route.method)) return Some(RouteError::Duplicate);
         if (fallback_ && other.fallback_) return Some(RouteError::FallbackConflict);
         return None();
     }
@@ -73,11 +74,13 @@ class MethodRouter {
                 if (current == method) return;
             methods.push(rstd::move(method));
         };
+        const lihttpto::Method head(KnownMethod::Head);
+        const lihttpto::Method options_method(KnownMethod::Options);
         for (const auto& route : methods_) {
-            add(route.method.as_str());
-            if (options.head_for_get && route.method == "GET"_str) add("HEAD"_str);
+            add(route.method.as_ref());
+            if (options.head_for_get && route.method == KnownMethod::Get) add(head.as_ref());
         }
-        if (options.automatic_options) add("OPTIONS"_str);
+        if (options.automatic_options) add(options_method.as_ref());
 
         String allow;
         for (const auto& method : methods) {
@@ -88,34 +91,35 @@ class MethodRouter {
     }
 
 public:
-    auto on(ref<str> method, Endpoint endpoint) && -> MethodRouter {
+    auto on(lihttpto::Method method, Endpoint endpoint) && -> MethodRouter {
         if (! error_) {
-            if (lihttpto::Method::parse(method).is_err())
-                error_.insert(RouteError::InvalidMethod);
-            else if (find(method))
+            if (find(method))
                 error_.insert(RouteError::Duplicate);
             else
-                methods_.push({ String::make(method), rstd::move(endpoint) });
+                methods_.push({ rstd::move(method), rstd::move(endpoint) });
         }
         return rstd::move(*this);
     }
     auto get(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("GET"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Get), rstd::move(endpoint));
     }
     auto head(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("HEAD"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Head), rstd::move(endpoint));
     }
     auto post(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("POST"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Post), rstd::move(endpoint));
     }
     auto put(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("PUT"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Put), rstd::move(endpoint));
     }
     auto patch(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("PATCH"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Patch), rstd::move(endpoint));
+    }
+    auto delete_(Endpoint endpoint) && -> MethodRouter {
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Delete), rstd::move(endpoint));
     }
     auto options(Endpoint endpoint) && -> MethodRouter {
-        return rstd::move(*this).on("OPTIONS"_str, rstd::move(endpoint));
+        return rstd::move(*this).on(lihttpto::Method(KnownMethod::Options), rstd::move(endpoint));
     }
     auto fallback(Endpoint endpoint) && -> MethodRouter {
         fallback_.insert(rstd::move(endpoint));
@@ -141,8 +145,11 @@ auto patch(Endpoint endpoint) -> MethodRouter {
 auto options(Endpoint endpoint) -> MethodRouter {
     return MethodRouter {}.options(rstd::move(endpoint));
 }
-auto on(ref<str> method, Endpoint endpoint) -> MethodRouter {
-    return MethodRouter {}.on(method, rstd::move(endpoint));
+auto delete_(Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.delete_(rstd::move(endpoint));
+}
+auto on(lihttpto::Method method, Endpoint endpoint) -> MethodRouter {
+    return MethodRouter {}.on(rstd::move(method), rstd::move(endpoint));
 }
 } // namespace liserveto
 
@@ -364,8 +371,9 @@ public:
     auto route(ref<str> pattern, MethodRouter methods) -> Result<empty, RouteError> {
         return insert(pattern, rstd::move(methods), None());
     }
-    auto route(ref<str> method, ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
-        return route(pattern, on(method, rstd::move(endpoint)));
+    auto route(lihttpto::Method method, ref<str> pattern, Endpoint endpoint)
+        -> Result<empty, RouteError> {
+        return route(pattern, on(rstd::move(method), rstd::move(endpoint)));
     }
     auto get(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
         return route(pattern, liserveto::get(rstd::move(endpoint)));
@@ -421,11 +429,11 @@ public:
             co_return co_await route.mounted->call(rstd::move(request));
         }
 
-        auto method   = request.head().line.method.as_str();
-        auto endpoint = route.methods.find(method);
-        if (! endpoint && options_.head_for_get && method == "HEAD"_str)
-            endpoint = route.methods.find("GET"_str);
-        const bool automatic_options = options_.automatic_options && method == "OPTIONS"_str;
+        const auto& method   = request.head().line.method;
+        auto        endpoint = route.methods.find(method);
+        if (! endpoint && options_.head_for_get && method == KnownMethod::Head)
+            endpoint = route.methods.find(lihttpto::Method(KnownMethod::Get));
+        const bool automatic_options = options_.automatic_options && method == KnownMethod::Options;
         if (! endpoint && ! automatic_options) endpoint = route.methods.fallback_.as_ref();
         if (endpoint) {
             for (auto& parameter : matched->parameters)

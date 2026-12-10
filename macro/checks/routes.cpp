@@ -37,12 +37,20 @@ auto save_preset_endpoint(const services::Service& service,
             return Err(error);
         });
 }
+[[pmacro::attr("liserveto::route", "bad method", "/invalid")]]
+auto invalid_method_endpoint() -> Endpoint {
+    return Endpoint::make([](Request) -> rstd::async::coro<ResponseResult> {
+        co_return Ok(Response {});
+    });
+}
 } // namespace presets
 
 auto main() -> int {
     Router            router;
     services::Service service { String::make("service"_str) };
     presets::register_save_preset_endpoint(router, service).unwrap();
+    if (presets::register_invalid_method_endpoint(router).unwrap_err() != RouteError::InvalidMethod)
+        return 3;
     if (presets::register_save_preset_endpoint(router, service, String::make("duplicate"_str))
             .unwrap_err() != RouteError::Duplicate)
         return 1;

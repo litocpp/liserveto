@@ -224,8 +224,9 @@ auto serve_embedded(const StaticFilesState&            state,
 #endif
 auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navigation = false)
     -> rstd::async::coro<ResponseResult> {
-    auto method = request.head().line.method.as_str();
-    if (method != "GET"_str && method != "HEAD"_str) co_return Ok(static_status(u16(405)));
+    const auto& method = request.head().line.method;
+    if (method != lihttpto::KnownMethod::Get && method != lihttpto::KnownMethod::Head)
+        co_return Ok(static_status(u16(405)));
     auto path = static_path(request, state->options.dotfiles);
     if (path.is_err()) co_return Ok(static_status(path.unwrap_err()));
     auto conditions = lihttpto::RequestConditions::parse(request.head().headers);
@@ -236,7 +237,8 @@ auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navig
             fallback = fallback || route == path->relative;
 #ifdef LITO_FEAT_RESOURCES
     if (state->resources.is_some())
-        co_return serve_embedded(*state, rstd::move(path).unwrap(), fallback, method, *conditions);
+        co_return serve_embedded(
+            *state, rstd::move(path).unwrap(), fallback, method.as_ref(), *conditions);
 #endif
     auto chunk_size = state->options.chunk_size;
     auto submitted  = co_await request.run_blocking(
@@ -251,7 +253,7 @@ auto serve_static_files(Arc<StaticFilesState> state, Request request, bool navig
     headers.add("x-content-type-options"_str, "nosniff"_str).unwrap();
     const lihttpto::RequestConditions unconditional;
     auto response = rstd::move(prepared->file)
-                        .respond(method,
+                        .respond(method.as_ref(),
                                  prepared->status == u16(404) ? unconditional : *conditions,
                                  rstd::move(headers),
                                  chunk_size);

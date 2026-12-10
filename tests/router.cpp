@@ -34,9 +34,6 @@ TEST(Router, RegistrationErrorsAndMethodDispatch) {
         router.route("/repeated"_str, get(router_text("first"_str)).get(router_text("second"_str)))
             .unwrap_err(),
         RouteError::Duplicate);
-    EXPECT_EQ(
-        router.route("/bad-method"_str, on("bad method"_str, router_text("bad"_str))).unwrap_err(),
-        RouteError::InvalidMethod);
     router.get("/users/new"_str, router_text("new"_str)).unwrap();
     auto runtime  = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     auto response = runtime.block_on(router.call(router_request("/users/new"_str))).unwrap();
@@ -54,6 +51,42 @@ TEST(Router, RegistrationErrorsAndMethodDispatch) {
     EXPECT_EQ(options.head.status.value(), u16(405));
     auto missing = runtime.block_on(router.call(router_request("/missing"_str))).unwrap();
     EXPECT_EQ(missing.head.status.value(), u16(404));
+}
+TEST(Router, DispatchesDeleteAndCaseSensitiveExtensionMethods) {
+    Router router({ .automatic_options = true });
+    router.route("/items"_str, get(router_text("read"_str)).delete_(router_text("removed"_str)))
+        .unwrap();
+    router
+        .route("/items"_str,
+               on(lihttpto::Method::parse("PROPFIND"_str).unwrap(), router_text("found"_str)))
+        .unwrap();
+    EXPECT_EQ(router
+                  .route(lihttpto::Method::parse("DELETE"_str).unwrap(),
+                         "/items"_str,
+                         router_text("duplicate"_str))
+                  .unwrap_err(),
+              RouteError::Duplicate);
+
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    auto call    = [&](ref<str> method) {
+        return runtime.block_on(router.call(router_request("/items"_str, method))).unwrap();
+    };
+    auto removed = call("DELETE"_str);
+    EXPECT_EQ(runtime.block_on(removed.body.collect(u64(16))).unwrap().data.as_slice(),
+              "removed"_str.as_bytes());
+    auto found = call("PROPFIND"_str);
+    EXPECT_EQ(runtime.block_on(found.body.collect(u64(16))).unwrap().data.as_slice(),
+              "found"_str.as_bytes());
+    for (auto method : array<ref<str>, 2> { "delete"_str, "propfind"_str }) {
+        auto wrong = call(method);
+        EXPECT_EQ(wrong.head.status.value(), u16(405));
+        EXPECT_EQ(*wrong.head.headers.get_unique_text("Allow"_str).unwrap(),
+                  "GET, HEAD, DELETE, PROPFIND, OPTIONS"_str);
+    }
+    auto automatic = call("OPTIONS"_str);
+    EXPECT_EQ(automatic.head.status.value(), u16(204));
+    EXPECT_EQ(*automatic.head.headers.get_unique_text("Allow"_str).unwrap(),
+              "GET, HEAD, DELETE, PROPFIND, OPTIONS"_str);
 }
 TEST(Router, DecodedParametersNestedMountAndOriginalTarget) {
     Router child;
@@ -134,8 +167,8 @@ TEST(Router, ExplicitHeadOptionsAndCatchAllRootMount) {
                      rstd::bytes::Bytes::copy_from_slice(request.parameter("path"_str).unwrap())));
              }))
         .unwrap();
-    child.route("HEAD"_str, "/"_str, router_text("explicit-head"_str)).unwrap();
-    child.route("OPTIONS"_str, "/"_str, router_text("explicit-options"_str)).unwrap();
+    child.route("/"_str, head(router_text("explicit-head"_str))).unwrap();
+    child.route("/"_str, options(router_text("explicit-options"_str))).unwrap();
     Router parent;
     parent.nest("/assets"_str, rstd::move(child)).unwrap();
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
