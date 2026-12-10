@@ -81,15 +81,15 @@ struct UpgradeEcho {
     auto operator()(Connection& connection, const RequestHead&, const Shutdown&) const
         -> rstd::async::coro<Result<empty, ConnectionError>> {
         auto prepared = connection.prepare_upgrade(UpgradeProtocol::make("sample"_str).unwrap());
-        if (prepared.is_err()) co_return Err(ConnectionError { ConnectionErrorKind::State });
+        if (prepared.is_err()) co_return Err(ConnectionError::State());
         auto upgraded = co_await connection.upgrade(rstd::move(prepared).unwrap());
         if (upgraded.is_err()) co_return Err(rstd::move(upgraded).unwrap_err());
         auto written = co_await rstd::async::io::write_all(upgraded->stream, upgraded->pending);
-        if (written.is_err()) co_return Err(ConnectionError { ConnectionErrorKind::Io });
+        if (written.is_err()) co_return Err(ConnectionError::Io(rstd::move(written).unwrap_err()));
         if (wait_for_close) {
             auto buffer = rstd::bytes::BytesMut::with_capacity(usize(16));
             auto read   = co_await rstd::async::io::read(upgraded->stream, buffer);
-            if (read.is_err()) co_return Err(ConnectionError { ConnectionErrorKind::Io });
+            if (read.is_err()) co_return Err(ConnectionError::Io(rstd::move(read).unwrap_err()));
         }
         co_return Ok(empty {});
     }
@@ -138,9 +138,7 @@ struct Gated {
         Guard guard { *this };
         (void)entered.notifier().notify();
         auto ready = co_await release.notified();
-        if (ready.is_err())
-            co_return Err(ConnectionError {
-                ConnectionErrorKind::Io, None(), None(), Some(rstd::move(ready).unwrap_err()) });
+        if (ready.is_err()) co_return Err(ConnectionError::Io(rstd::move(ready).unwrap_err()));
         lihttpto::Response response;
         response.body = rstd::bytes::Bytes::copy_from_slice("ok"_str.as_bytes());
         co_return co_await connection.respond(response, true);

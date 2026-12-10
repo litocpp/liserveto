@@ -4,7 +4,6 @@ export module liserveto:response_io;
 export import lihttpto;
 using namespace rstd::prelude;
 using namespace lihttpto;
-using IoError = rstd::io::error::Error;
 export namespace liserveto
 {
 template<typename IO>
@@ -14,14 +13,12 @@ auto write_with_deadline(IO&                       stream,
                          rstd::time::Duration      budget)
     -> rstd::async::coro<Result<empty, ResponseWriteError>> {
     auto elapsed = started.elapsed();
-    if (elapsed >= budget) co_return Err(ResponseWriteError { ResponseError::Timeout, None() });
+    if (elapsed >= budget) co_return Err(ResponseWriteError::Timeout());
     auto timed =
         co_await rstd::async::timeout(rstd::async::io::write_all(stream, bytes), budget - elapsed);
-    if (timed.is_err()) co_return Err(ResponseWriteError { ResponseError::Timeout, None() });
+    if (timed.is_err()) co_return Err(ResponseWriteError::Timeout());
     auto written = rstd::move(timed).unwrap();
-    if (written.is_err())
-        co_return Err(
-            ResponseWriteError { ResponseError::Io, Some(rstd::move(written).unwrap_err()) });
+    if (written.is_err()) co_return Err(ResponseWriteError::Io(rstd::move(written).unwrap_err()));
     co_return Ok(empty {});
 }
 template<typename IO>
@@ -33,7 +30,7 @@ auto write_response(IO&                       stream,
                     rstd::time::Duration      budget     = rstd::time::Duration::from_secs(u64(30)))
     -> rstd::async::coro<Result<empty, ResponseWriteError>> {
     auto head = encode_response_head(response, request_method, version, keep_alive);
-    if (head.is_err()) co_return Err(ResponseWriteError { head.unwrap_err(), None() });
+    if (head.is_err()) co_return Err(ResponseWriteError::Encode(head.unwrap_err()));
     auto bytes   = rstd::move(head).unwrap();
     auto started = rstd::time::Instant::now();
     rstd_co_try(co_await write_with_deadline(stream, bytes, started, budget));

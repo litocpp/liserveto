@@ -9,6 +9,20 @@ using lihttpto::Response;
 
 namespace
 {
+template<class Cause, class Error>
+auto source_of(const Error& error [[clang::lifetimebound]]) -> Option<rstd::ref<Cause>> {
+    auto source = rstd::as<rstd::error::Error>(error).source();
+    if (source.is_none()) return None();
+    return rstd::error::downcast_ref<Cause>(*source);
+}
+
+auto has_encoding_error(const ConnectionError& error, ResponseError expected) -> bool {
+    auto response = source_of<ResponseWriteError>(error);
+    if (response.is_none()) return false;
+    auto encoding = source_of<ResponseError>(**response);
+    return encoding.is_some() && **encoding == expected;
+}
+
 auto send(rstd::net::TcpStream& stream, ref<str> text) -> rstd::async::coro<bool> {
     auto bytes = rstd::bytes::Bytes::copy_from_slice(text.as_bytes());
     co_return (co_await rstd::async::io::write_all(stream, bytes)).is_ok();
@@ -91,8 +105,7 @@ auto timeout(rstd::net::TcpStream server, rstd::net::TcpStream&) -> rstd::async:
     limits.head_timeout = rstd::time::Duration::from_millis(u64(2));
     Connection connection(rstd::move(server), limits);
     auto       result = co_await connection.read_request();
-    co_return result.is_err() &&
-        result.unwrap_err().kind == ConnectionErrorKind::Timeout&& connection.is_closed();
+    co_return result.is_err() && result.unwrap_err().is_timeout() && connection.is_closed();
 }
 auto cancelled(rstd::net::TcpStream server, rstd::net::TcpStream&) -> rstd::async::coro<bool> {
     Connection connection(rstd::move(server));
@@ -114,9 +127,11 @@ auto truncated(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     if (head.is_err() || head->is_none()) co_return false;
     for (;;) {
         auto part = co_await connection.read_body();
-        if (part.is_err())
-            co_return part.unwrap_err().decode.is_some() &&
-                *part.unwrap_err().decode == DecodeError::Truncated&& connection.is_closed();
+        if (part.is_err()) {
+            auto decode = source_of<DecodeError>(part.as_ref().unwrap_err());
+            co_return decode.is_some() &&
+                **decode == DecodeError::Truncated&& connection.is_closed();
+        }
         if (part->is_none()) co_return false;
     }
 }
@@ -130,8 +145,7 @@ auto body_timeout(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     auto head = co_await connection.read_request();
     if (head.is_err() || head->is_none()) co_return false;
     auto body = co_await connection.read_body();
-    co_return body.is_err() &&
-        body.unwrap_err().kind == ConnectionErrorKind::Timeout&& connection.is_closed();
+    co_return body.is_err() && body.unwrap_err().is_timeout() && connection.is_closed();
 }
 auto write_timeout(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     -> rstd::async::coro<bool> {
@@ -143,8 +157,9 @@ auto write_timeout(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     if (head.is_err() || head->is_none()) co_return false;
     lihttpto::Response response;
     auto               written = co_await connection.respond(response);
-    co_return written.is_err() &&
-        written.unwrap_err().kind == ConnectionErrorKind::Timeout&& connection.is_closed();
+    if (written.is_ok() || ! written.as_ref().unwrap_err().is_timeout()) co_return false;
+    auto cause = source_of<ResponseWriteError>(written.as_ref().unwrap_err());
+    co_return cause.is_some() && (*cause)->is_Timeout() && connection.is_closed();
 }
 auto unknown_expectation(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     -> rstd::async::coro<bool> {
@@ -155,8 +170,7 @@ auto unknown_expectation(rstd::net::TcpStream server, rstd::net::TcpStream& clie
     if (! (co_await receive(client,
                             "HTTP/1.1 417 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n"_str)))
         co_return false;
-    co_return head.is_err() &&
-        head.unwrap_err().kind == ConnectionErrorKind::Expectation&& connection.is_closed();
+    co_return head.is_err() && head.unwrap_err().is_Expectation() && connection.is_closed();
 }
 auto clean_eof(rstd::net::TcpStream server, rstd::net::TcpStream& client)
     -> rstd::async::coro<bool> {
@@ -338,7 +352,7 @@ TEST(ConnectionUpgrade, PreparedResponseCannotCrossRequests) {
             co_return false;
         if ((co_await connection.read_request()).is_err()) co_return false;
         auto stale = co_await connection.upgrade(rstd::move(prepared).unwrap());
-        if (stale.is_ok() || stale.unwrap_err().kind != ConnectionErrorKind::State) co_return false;
+        if (stale.is_ok() || ! stale.unwrap_err().is_State()) co_return false;
         co_return (co_await connection.respond(lihttpto::Response {}, true)).is_ok();
     });
 }
@@ -356,8 +370,7 @@ TEST(ConnectionUpgrade, WriteTimeoutClosesWithoutHandoff) {
         auto prepared = connection.prepare_upgrade(UpgradeProtocol::make("websocket"_str).unwrap());
         if (prepared.is_err()) co_return false;
         auto result = co_await connection.upgrade(rstd::move(prepared).unwrap());
-        co_return result.is_err() &&
-            result.unwrap_err().kind == ConnectionErrorKind::Timeout&& connection.is_closed();
+        co_return result.is_err() && result.unwrap_err().is_timeout() && connection.is_closed();
     });
 }
 TEST(Connection, ContinueAndChunkedBody) {
@@ -481,8 +494,9 @@ auto streaming_body_rules(rstd::net::TcpStream  server,
     if ((co_await connection.begin_response(response)).is_err()) co_return false;
     auto bytes   = rstd::bytes::Bytes::copy_from_slice("forbidden"_str.as_bytes());
     auto written = co_await connection.write_body(bytes);
-    co_return written.is_err() && written.unwrap_err().response.is_some() &&
-        *written.unwrap_err().response == ResponseError::InvalidBody&& connection.is_closed();
+    co_return written.is_err() &&
+        has_encoding_error(written.unwrap_err(), ResponseError::InvalidBody) &&
+        connection.is_closed();
 }
 } // namespace
 
@@ -515,8 +529,7 @@ auto fixed_stream(rstd::net::TcpStream server, rstd::net::TcpStream& client, int
         if (mode == 2) {
             auto excessive = co_await connection.write_body(first);
             co_return excessive.is_err() && connection.is_closed() &&
-                excessive.as_ref().unwrap_err().response.is_some() &&
-                *excessive.as_ref().unwrap_err().response == ResponseError::InvalidBody;
+                has_encoding_error(excessive.unwrap_err(), ResponseError::InvalidBody);
         }
         if (mode == 0) {
             auto last = rstd::bytes::Bytes::copy_from_slice("c"_str.as_bytes());
@@ -527,8 +540,7 @@ auto fixed_stream(rstd::net::TcpStream server, rstd::net::TcpStream& client, int
     auto finished = connection.finish_response();
     if (! connection.is_closed() || (mode == 1 ? finished.is_ok() : finished.is_err()))
         co_return false;
-    if (mode == 1 && (! finished.as_ref().unwrap_err().response.is_some() ||
-                      *finished.as_ref().unwrap_err().response != ResponseError::InvalidBody))
+    if (mode == 1 && ! has_encoding_error(finished.unwrap_err(), ResponseError::InvalidBody))
         co_return false;
     auto tail = rstd::bytes::BytesMut::with_capacity(usize(1));
     auto eof  = co_await rstd::async::io::read(client, tail);
@@ -564,8 +576,8 @@ auto stream_budget(rstd::net::TcpStream server, rstd::net::TcpStream& client, in
     auto bytes   = rstd::bytes::Bytes::copy_from_slice("x"_str.as_bytes());
     auto written = co_await connection.write_body(bytes);
     if (mode != 1)
-        co_return written.is_err() &&
-            written.unwrap_err().kind == ConnectionErrorKind::Timeout&& connection.is_closed();
+        co_return written.is_err() && written.as_ref().unwrap_err().is_timeout() &&
+            connection.is_closed();
     if (written.is_err() || ! (co_await receive(client, "x"_str))) co_return false;
     co_return connection.finish_response().is_ok();
 }
@@ -639,9 +651,9 @@ auto body_source_error(rstd::net::TcpStream server, rstd::net::TcpStream& client
     auto              first = co_await rstd::stream::next(source);
     if (first.is_none() || first->is_err()) co_return false;
     auto error = co_await rstd::stream::next(source);
-    if (error.is_none() || error->is_ok() ||
-        error->unwrap_err().decode != Some(DecodeError::Truncated))
-        co_return false;
+    if (error.is_none() || error->is_ok()) co_return false;
+    auto decode = source_of<DecodeError>(error->as_ref().unwrap_err());
+    if (decode.is_none() || **decode != DecodeError::Truncated) co_return false;
     co_return (co_await rstd::stream::next(source)).is_none() && connection.is_closed();
 }
 } // namespace

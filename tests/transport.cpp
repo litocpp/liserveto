@@ -84,7 +84,14 @@ auto failed_write(SharedMemoryWire wire) -> rstd::async::coro<bool> {
     if (request.is_err() || request->is_none()) co_return false;
     lihttpto::Response response;
     auto               result = co_await connection.respond(response);
-    co_return result.is_err() && result.unwrap_err().cause.is_some() && connection.is_closed();
+    if (result.is_ok() || ! connection.is_closed()) co_return false;
+    auto written = rstd::as<rstd::error::Error>(result.as_ref().unwrap_err()).source();
+    if (written.is_none()) co_return false;
+    auto io = (*written)->source();
+    if (io.is_none()) co_return false;
+    auto cause = rstd::error::downcast_ref<rstd::io::Error>(*io);
+    co_return cause.is_some() &&
+        (*cause)->kind() == rstd::io::ErrorKind { rstd::io::ErrorKind::BrokenPipe };
 }
 TEST(Transport, WriteFailurePreservesCauseAndClosesConnection) {
     auto wire = SharedMemoryWire::make();

@@ -58,12 +58,11 @@ struct IncomingFrames {
         auto result   = rstd::move(out).take();
         self->pending = None();
         if (result.is_err()) {
-            self->done = true;
-            auto kind  = result.unwrap_err().kind;
-            auto error =
-                kind == liserveto::ConnectionErrorKind::Timeout  ? liserveto::BodyError::Timeout
-                : kind == liserveto::ConnectionErrorKind::Decode ? liserveto::BodyError::Protocol
-                                                                 : liserveto::BodyError::Io;
+            self->done        = true;
+            const auto& cause = result.unwrap_err();
+            auto        error = cause.is_timeout()  ? liserveto::BodyError::Timeout
+                                : cause.is_Decode() ? liserveto::BodyError::Protocol
+                                                    : liserveto::BodyError::Io;
             return Poll<Option<Item>>::Ready(Some(Item(Err(error))));
         }
         auto bytes = rstd::move(result).unwrap();
