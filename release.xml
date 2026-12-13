@@ -1,3 +1,10 @@
+<release version="0.1.5" date="2026-12-13">
+  <description>
+    <ul>
+      <li>Store and retrieve typed request data with Request::insert_extension and Request::extension.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.4" date="2026-12-11">
   <description>
     <ul>
