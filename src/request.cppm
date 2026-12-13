@@ -94,6 +94,7 @@ class Request {
     Option<rstd::sync::Weak<ConnectionCleanup>> cleanup_;
     usize                                       path_offset_ {};
     Vec<RouteParameter>                         parameters_;
+    Vec<Box<dyn<rstd::any::Any>>>               extensions_;
     Option<IncomingBody>                        body_;
     lihttpto::RequestHead                       head_;
 
@@ -129,6 +130,21 @@ public:
     auto head() const -> const lihttpto::RequestHead& { return head_; }
     auto headers() -> lihttpto::Headers& { return head_.headers; }
     auto headers() const -> const lihttpto::Headers& { return head_.headers; }
+    template<class T>
+    void insert_extension(T value) {
+        for (auto& item : extensions_)
+            if (rstd::any::is<T>(item.as_ref())) {
+                item = Box<dyn<rstd::any::Any>>::make(rstd::move(value));
+                return;
+            }
+        extensions_.push(Box<dyn<rstd::any::Any>>::make(rstd::move(value)));
+    }
+    template<class T>
+    auto extension() const -> Option<ref<T>> {
+        for (const auto& item : extensions_)
+            if (auto value = rstd::any::downcast_ref<T>(item.as_ref())) return value;
+        return None();
+    }
     auto cleanup() const -> rstd::io::Result<RequestCleanup> {
         if (cleanup_.is_some()) {
             auto owner = cleanup_->upgrade();

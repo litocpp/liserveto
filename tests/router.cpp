@@ -111,6 +111,18 @@ TEST(Router, DecodedParametersNestedMountAndOriginalTarget) {
     EXPECT_EQ(nested_missing.head.status.value(), u16(404));
 }
 
+TEST(Router, RequestExtensionsAreTypedAndOwnedByTheRequest) {
+    auto request = router_request("/"_str);
+    EXPECT_TRUE(request.extension<String>().is_none());
+    request.insert_extension(String::make("old"_str));
+    request.insert_extension(u32(42));
+    request.insert_extension(String::make("new"_str));
+    auto moved = rstd::move(request);
+    EXPECT_EQ((**moved.extension<String>()).as_str(), "new"_str);
+    EXPECT_EQ(**moved.extension<u32>(), u32(42));
+    EXPECT_TRUE(router_request("/"_str).extension<u32>().is_none());
+}
+
 TEST(Router, MiddlewareOrderShortCircuitAndNextIsSingleUse) {
     auto     runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     Vec<int> trace;
