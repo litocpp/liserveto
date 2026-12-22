@@ -62,8 +62,7 @@ template<>
 struct Impl<fmt::Debug, liserveto::ConnectionError>
     : Impl<fmt::Display, liserveto::ConnectionError> {};
 template<>
-struct Impl<error::Error, liserveto::ConnectionError>
-    : DefaultInImpl<error::Error, liserveto::ConnectionError> {
+struct Impl<error::Error, liserveto::ConnectionError> : ImplBase<liserveto::ConnectionError> {
     auto source() const noexcept -> Option<error::ErrorRef> {
         const auto& error = this->self();
         if (error.is_Decode()) return Some(dyn<error::Error>::from_ref(error.as_Decode().cause));

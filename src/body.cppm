@@ -46,8 +46,7 @@ struct Impl<fmt::Display, liserveto::BodyError> : ImplBase<liserveto::BodyError>
 template<>
 struct Impl<fmt::Debug, liserveto::BodyError> : Impl<fmt::Display, liserveto::BodyError> {};
 template<>
-struct Impl<error::Error, liserveto::BodyError>
-    : DefaultInImpl<error::Error, liserveto::BodyError> {};
+struct Impl<error::Error, liserveto::BodyError> {};
 } // namespace rstd
 
 namespace liserveto
