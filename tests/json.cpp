@@ -5,6 +5,9 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using namespace liserveto;
 
+static_assert(noexcept(json_content_type(rstd::mtp::declval<const lihttpto::Headers&>())) ==
+              ! rstd::panic_::can_unwind);
+
 TEST(JsonEndpoint, ActualByteBudgetAndParseFailureAreDistinct) {
     auto make = [](ref<str> body) {
         lihttpto::RequestHeadDecoder decoder;

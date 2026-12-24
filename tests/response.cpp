@@ -7,6 +7,11 @@ using namespace lihttpto;
 using namespace liserveto;
 using lihttpto::Response;
 
+static_assert(noexcept(liserveto::Response::bytes(rstd::mtp::declval<rstd::bytes::Bytes>(),
+                                                  rstd::mtp::declval<Headers>())) ==
+              ! rstd::panic_::can_unwind);
+static_assert(noexcept(StatusCode::make(rstd::mtp::declval<u16>())));
+
 namespace
 {
 auto header(ref<str> name, ref<str> value) -> Header {

@@ -137,7 +137,7 @@ class Body {
     Option<Option<BodyItem>>   terminal_;
     bool                       trailers_ {};
     bool                       done_ {};
-    explicit Body(Box<dyn<BodyPoll>> source): source_(Some(rstd::move(source))) {}
+    explicit Body(Box<dyn<BodyPoll>> source) noexcept: source_(Some(rstd::move(source))) {}
 
 public:
     using Item                           = BodyItem;
@@ -162,17 +162,18 @@ public:
 
     template<rstd::stream::Source S>
         requires rstd::mtp::same_as<rstd::future::stream_item_t<S>, Item>
-    static auto from_stream(S source) -> Body {
+    static auto from_stream(S source) noexcept(noexcept(Box<dyn<BodyPoll>>::make(StoredBody<S> {
+        rstd::move(source) }))) -> Body {
         return Body(Box<dyn<BodyPoll>>::make(StoredBody<S> { rstd::move(source) }));
     }
-    static auto from_bytes(Bytes bytes) -> Body {
+    static auto from_bytes(Bytes bytes) noexcept(! rstd::panic_::can_unwind) -> Body {
         return from_stream(
             rstd::stream::once(Item(Ok(lihttpto::BodyFrame::Data(rstd::move(bytes))))));
     }
     auto requires_input() const -> bool {
         return source_.is_some() && (*source_)->requires_input();
     }
-    auto is_empty() const -> bool { return source_.is_none() && closing_.is_none(); }
+    auto is_empty() const noexcept -> bool { return source_.is_none() && closing_.is_none(); }
     // Keep the returned future alive and await it when a release barrier is required.
     auto close() -> BodyClose {
         done_     = true;

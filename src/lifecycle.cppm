@@ -36,12 +36,18 @@ template<class T>
 class LifecycleEvent {
     using Sender = typename LifecycleEventState<T>::Sender;
     Arc<LifecycleEventState<T>> state_ { Arc<LifecycleEventState<T>>::make() };
-    explicit LifecycleEvent(Arc<LifecycleEventState<T>> state): state_(rstd::move(state)) {}
+    explicit LifecycleEvent(Arc<LifecycleEventState<T>> state) noexcept
+        : state_(rstd::move(state)) {}
 
 public:
     LifecycleEvent() = default;
-    auto clone() const -> LifecycleEvent { return LifecycleEvent(state_.clone()); }
-    auto value() const -> Option<T> { return state_->fields.lock().unwrap()->value; }
+    auto clone() const noexcept(noexcept(state_.clone())) -> LifecycleEvent {
+        return LifecycleEvent(state_.clone());
+    }
+    auto value() const noexcept(noexcept(Option<T>(state_->fields.lock().unwrap()->value)))
+        -> Option<T> {
+        return state_->fields.lock().unwrap()->value;
+    }
     auto wait() const -> LifecycleWait<T> {
         auto      pair   = rstd::async::oneshot::channel<T>();
         auto      sender = Arc<Sender>::make(rstd::move(pair.template get<0>()));
@@ -102,7 +108,9 @@ class RequestLifetime {
 public:
     RequestLifetime() = default;
     auto clone() const -> RequestLifetime { return RequestLifetime(event_.clone()); }
-    auto report() const -> Option<ResponseReport> { return event_.value(); }
+    auto report() const noexcept(noexcept(event_.value())) -> Option<ResponseReport> {
+        return event_.value();
+    }
     auto finished() const -> LifecycleWait<ResponseReport> { return event_.wait(); }
 };
 } // namespace liserveto

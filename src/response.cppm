@@ -53,9 +53,9 @@ public:
     bool                         long_lived {};
     Option<rstd::time::Duration> write_timeout, idle_timeout;
 
-    Response()                                   = default;
-    Response(const Response&)                    = delete;
-    auto operator=(const Response&) -> Response& = delete;
+    Response() noexcept(! rstd::panic_::can_unwind) = default;
+    Response(const Response&)                       = delete;
+    auto operator=(const Response&) -> Response&    = delete;
     Response(Response&& other) noexcept
         : observer_(other.observer_.take()),
           lifetime_(other.lifetime_.take()),
@@ -87,11 +87,15 @@ public:
         return *this;
     }
     ~Response() { finish({ ResponseOutcome::Cancelled }); }
-    static auto bytes(Bytes bytes, lihttpto::Headers headers = {}) -> Response {
+    static auto bytes(Bytes             bytes,
+                      lihttpto::Headers headers = {}) noexcept(! rstd::panic_::can_unwind)
+        -> Response {
         auto length = u64(bytes.len().to_primitive());
         return stream(Body::from_bytes(rstd::move(bytes)), Some(length), rstd::move(headers));
     }
-    static auto stream(Body body, Option<u64> length = {}, lihttpto::Headers headers = {})
+    static auto stream(Body              body,
+                       Option<u64>       length  = {},
+                       lihttpto::Headers headers = {}) noexcept(! rstd::panic_::can_unwind)
         -> Response {
         Response result;
         result.head.headers   = rstd::move(headers);

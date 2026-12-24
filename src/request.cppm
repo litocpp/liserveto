@@ -69,10 +69,13 @@ class Request;
 class RequestCleanup {
     friend class Request;
     rstd::sync::Arc<ConnectionCleanup> owner_;
-    explicit RequestCleanup(rstd::sync::Arc<ConnectionCleanup> owner): owner_(rstd::move(owner)) {}
+    explicit RequestCleanup(rstd::sync::Arc<ConnectionCleanup> owner) noexcept
+        : owner_(rstd::move(owner)) {}
 
 public:
-    auto clone() const -> RequestCleanup { return RequestCleanup(owner_.clone()); }
+    auto clone() const noexcept(noexcept(owner_.clone())) -> RequestCleanup {
+        return RequestCleanup(owner_.clone());
+    }
     // Register owned, empty-output futures before request completion; drop is not a drain.
     template<class F>
     void defer(F future) const {
@@ -127,9 +130,9 @@ public:
         if (body.is_err()) co_return Err(body.unwrap_err());
         co_return co_await body->collect(limit);
     }
-    auto head() const -> const lihttpto::RequestHead& { return head_; }
-    auto headers() -> lihttpto::Headers& { return head_.headers; }
-    auto headers() const -> const lihttpto::Headers& { return head_.headers; }
+    auto head() const noexcept -> const lihttpto::RequestHead& { return head_; }
+    auto headers() noexcept -> lihttpto::Headers& { return head_.headers; }
+    auto headers() const noexcept -> const lihttpto::Headers& { return head_.headers; }
     template<class T>
     void insert_extension(T value) {
         for (auto& item : extensions_)
@@ -140,7 +143,7 @@ public:
         extensions_.push(Box<dyn<rstd::any::Any>>::make(rstd::move(value)));
     }
     template<class T>
-    auto extension() const -> Option<ref<T>> {
+    auto extension() const noexcept(! rstd::panic_::can_unwind) -> Option<ref<T>> {
         for (const auto& item : extensions_)
             if (auto value = rstd::any::downcast_ref<T>(item.as_ref())) return value;
         return None();
@@ -166,16 +169,16 @@ public:
         }
         return run_request_blocking(rstd::move(owner), rstd::move(function));
     }
-    auto target() const -> ref<str> { return head_.line.target.as_str(); }
-    auto path_size() const -> usize {
+    auto target() const noexcept -> ref<str> { return head_.line.target.as_str(); }
+    auto path_size() const noexcept(! rstd::panic_::can_unwind) -> usize {
         auto count = head_.line.resource.segments.len() - path_offset_;
         return count == usize(1) && head_.line.resource.segments[path_offset_].is_empty() ? usize()
                                                                                           : count;
     }
-    auto path_segment(usize index) const -> slice<u8> {
+    auto path_segment(usize index) const noexcept(! rstd::panic_::can_unwind) -> slice<u8> {
         return head_.line.resource.segments[path_offset_ + index].as_slice();
     }
-    auto parameter(ref<str> name) const -> Option<slice<u8>> {
+    auto parameter(ref<str> name) const noexcept(! rstd::panic_::can_unwind) -> Option<slice<u8>> {
         for (const auto& item : parameters_)
             if (item.name == name) return Some(item.value.as_slice());
         return None();

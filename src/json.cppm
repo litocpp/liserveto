@@ -10,15 +10,27 @@ struct JsonBody {
     rstd::json::Value value;
     lihttpto::Headers trailers;
 };
+} // namespace liserveto
+
+namespace liserveto
+{
+auto parse_json_body(Result<CollectedBody, BodyError> collected,
+                     rstd::json::ParseOptions         options) noexcept(! rstd::panic_::can_unwind)
+    -> Result<JsonBody, Error> {
+    if (collected.is_err()) return Err(Error { ErrorKind::Body, Some(collected.unwrap_err()) });
+    auto text = rstd::str_::from_utf8(collected->data.as_slice());
+    if (text.is_err()) return Err(Error { ErrorKind::InvalidRequest });
+    auto parsed = rstd::json::from_str(*text, options);
+    if (parsed.is_err()) return Err(Error { ErrorKind::InvalidRequest });
+    return Ok(JsonBody { rstd::move(parsed).unwrap(), rstd::move(collected->trailers) });
+}
+} // namespace liserveto
+
+export namespace liserveto
+{
 auto read_json(Request& request, u64 limit, rstd::json::ParseOptions options = {})
     -> rstd::async::coro<Result<JsonBody, Error>> {
-    auto collected = co_await request.collect(limit);
-    if (collected.is_err()) co_return Err(Error { ErrorKind::Body, Some(collected.unwrap_err()) });
-    auto text = rstd::str_::from_utf8(collected->data.as_slice());
-    if (text.is_err()) co_return Err(Error { ErrorKind::InvalidRequest });
-    auto parsed = rstd::json::from_str(*text, options);
-    if (parsed.is_err()) co_return Err(Error { ErrorKind::InvalidRequest });
-    co_return Ok(JsonBody { rstd::move(parsed).unwrap(), rstd::move(collected->trailers) });
+    co_return parse_json_body(co_await request.collect(limit), options);
 }
 
 enum class JsonContentType
@@ -32,7 +44,8 @@ struct JsonObjectOptions {
     JsonContentType          content_type = JsonContentType::Unique;
 };
 auto json_content_type(const lihttpto::Headers& headers,
-                       JsonContentType          selection = JsonContentType::Unique) -> bool {
+                       JsonContentType          selection =
+                           JsonContentType::Unique) noexcept(! rstd::panic_::can_unwind) -> bool {
     Option<ref<str>> text;
     if (selection == JsonContentType::Unique) {
         auto value = headers.get_unique_text("Content-Type"_str);
@@ -52,7 +65,7 @@ auto read_json_object(Request& request, JsonObjectOptions options)
     -> rstd::async::coro<Result<T, Error>> {
     if (! json_content_type(request.headers(), options.content_type))
         co_return Err(Error { ErrorKind::InvalidRequest });
-    auto body = co_await read_json(request, options.limit, options.parse);
+    auto body = parse_json_body(co_await request.collect(options.limit), options.parse);
     if (body.is_err()) co_return Err(body.unwrap_err());
     if (! body->value.is_object()) co_return Err(Error { ErrorKind::InvalidRequest });
     if constexpr (rstd::mtp::same_as<T, rstd::json::Value>) {

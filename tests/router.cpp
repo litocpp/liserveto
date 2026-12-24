@@ -4,6 +4,23 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using namespace liserveto;
 
+static_assert(noexcept(rstd::mtp::declval<const Shutdown&>().requested()) ==
+              ! rstd::panic_::can_unwind);
+static_assert(noexcept(Next(rstd::mtp::declval<Endpoint>())));
+static_assert(! noexcept(rstd::mtp::declval<Next&>().call(rstd::mtp::declval<Request>())));
+static_assert(noexcept(rstd::mtp::declval<const Request&>().extension<String>()) ==
+              ! rstd::panic_::can_unwind);
+static_assert(noexcept(rstd::mtp::declval<const Request&>().parameter(
+                  rstd::mtp::declval<ref<str>>())) == ! rstd::panic_::can_unwind);
+
+static_assert(noexcept(liserveto::get(rstd::mtp::declval<Endpoint>())) ==
+              ! rstd::panic_::can_unwind);
+static_assert(noexcept(rstd::mtp::declval<Router&>().route(rstd::mtp::declval<ref<str>>(),
+                                                           rstd::mtp::declval<MethodRouter>())) ==
+              ! rstd::panic_::can_unwind);
+static_assert(noexcept(rstd::mtp::declval<Router&>().merge(rstd::mtp::declval<Router>())) ==
+              ! rstd::panic_::can_unwind);
+
 auto router_request(ref<str> target, ref<str> method = "GET"_str) -> Request {
     auto line = rstd::format("{} {} HTTP/1.1\r\nHost: local\r\n\r\n", method, target);
     lihttpto::RequestHeadDecoder decoder;
@@ -154,6 +171,27 @@ TEST(Router, MiddlewareOrderShortCircuitAndNextIsSingleUse) {
               u16(401));
     EXPECT_EQ(trace.len(), usize(4));
 }
+static auto borrowed_response(const Request& request) -> rstd::async::coro<ResponseResult> {
+    if (request.target() != "/borrowed"_str) co_return Err(Error { ErrorKind::Internal });
+    co_return Ok(Response {});
+}
+TEST(Router, EndpointDefersHandlerAndOwnsBorrowedRequest) {
+    bool called  = false;
+    auto handler = [&called](const Request& request) {
+        called = true;
+        return borrowed_response(request);
+    };
+    {
+        auto dropped = Endpoint::make(handler).call(router_request("/ignored"_str));
+    }
+    EXPECT_FALSE(called);
+    auto pending = Endpoint::make(handler).call(router_request("/borrowed"_str));
+    EXPECT_FALSE(called);
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    EXPECT_TRUE(runtime.block_on(rstd::move(pending)).is_ok());
+    EXPECT_TRUE(called);
+}
+
 TEST(Router, EndpointCallOwnsCapturedStateBeforeFirstPoll) {
     Option<rstd::async::coro<ResponseResult>> pending;
     {

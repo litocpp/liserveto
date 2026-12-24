@@ -52,24 +52,27 @@ class MethodRouter {
     Option<Endpoint>   fallback_;
     Option<RouteError> error_;
 
-    auto find(const lihttpto::Method& method) const -> Option<const Endpoint&> {
+    auto find(const lihttpto::Method& method) const noexcept(! rstd::panic_::can_unwind)
+        -> Option<const Endpoint&> {
         for (const auto& route : methods_)
             if (route.method == method) return Some<const Endpoint&>(route.endpoint);
         return None();
     }
-    auto merge_error(const MethodRouter& other) const -> Option<RouteError> {
+    auto merge_error(const MethodRouter& other) const noexcept(! rstd::panic_::can_unwind)
+        -> Option<RouteError> {
         for (const auto& route : other.methods_)
             if (find(route.method)) return Some(RouteError::Duplicate);
         if (fallback_ && other.fallback_) return Some(RouteError::FallbackConflict);
         return None();
     }
-    void append(MethodRouter other) {
+    void append(MethodRouter other) noexcept(! rstd::panic_::can_unwind) {
         for (auto& route : other.methods_) methods_.push(rstd::move(route));
         if (other.fallback_) fallback_ = other.fallback_.take();
     }
-    auto allowed(const RouterOptions& options) const -> String {
+    auto allowed(const RouterOptions& options) const noexcept(! rstd::panic_::can_unwind)
+        -> String {
         Vec<ref<str>> methods;
-        auto          add = [&](ref<str> method) {
+        auto          add = [&](ref<str> method) noexcept(! rstd::panic_::can_unwind) {
             for (const auto& current : methods)
                 if (current == method) return;
             methods.push(rstd::move(method));
@@ -91,7 +94,8 @@ class MethodRouter {
     }
 
 public:
-    auto on(lihttpto::Method method, Endpoint endpoint) && -> MethodRouter {
+    auto on(lihttpto::Method method, Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind)
+        -> MethodRouter {
         if (! error_) {
             if (find(method))
                 error_.insert(RouteError::Duplicate);
@@ -100,60 +104,62 @@ public:
         }
         return rstd::move(*this);
     }
-    auto get(Endpoint endpoint) && -> MethodRouter {
+    auto get(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Get), rstd::move(endpoint));
     }
-    auto head(Endpoint endpoint) && -> MethodRouter {
+    auto head(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Head), rstd::move(endpoint));
     }
-    auto post(Endpoint endpoint) && -> MethodRouter {
+    auto post(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Post), rstd::move(endpoint));
     }
-    auto put(Endpoint endpoint) && -> MethodRouter {
+    auto put(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Put), rstd::move(endpoint));
     }
-    auto patch(Endpoint endpoint) && -> MethodRouter {
+    auto patch(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Patch), rstd::move(endpoint));
     }
-    auto delete_(Endpoint endpoint) && -> MethodRouter {
+    auto delete_(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Delete), rstd::move(endpoint));
     }
-    auto options(Endpoint endpoint) && -> MethodRouter {
+    auto options(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         return rstd::move(*this).on(lihttpto::Method(KnownMethod::Options), rstd::move(endpoint));
     }
-    auto fallback(Endpoint endpoint) && -> MethodRouter {
+    auto fallback(Endpoint endpoint) && noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
         fallback_.insert(rstd::move(endpoint));
         return rstd::move(*this);
     }
 };
 
-auto get(Endpoint endpoint) -> MethodRouter {
+auto get(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.get(rstd::move(endpoint));
 }
-auto head(Endpoint endpoint) -> MethodRouter {
+auto head(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.head(rstd::move(endpoint));
 }
-auto post(Endpoint endpoint) -> MethodRouter {
+auto post(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.post(rstd::move(endpoint));
 }
-auto put(Endpoint endpoint) -> MethodRouter {
+auto put(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.put(rstd::move(endpoint));
 }
-auto patch(Endpoint endpoint) -> MethodRouter {
+auto patch(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.patch(rstd::move(endpoint));
 }
-auto options(Endpoint endpoint) -> MethodRouter {
+auto options(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.options(rstd::move(endpoint));
 }
-auto delete_(Endpoint endpoint) -> MethodRouter {
+auto delete_(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) -> MethodRouter {
     return MethodRouter {}.delete_(rstd::move(endpoint));
 }
-auto on(lihttpto::Method method, Endpoint endpoint) -> MethodRouter {
+auto on(lihttpto::Method method, Endpoint endpoint) noexcept(! rstd::panic_::can_unwind)
+    -> MethodRouter {
     return MethodRouter {}.on(rstd::move(method), rstd::move(endpoint));
 }
 } // namespace liserveto
 
-auto parse_route_pattern(ref<str> pattern) -> Result<Vec<RoutePart>, liserveto::RouteError> {
+auto parse_route_pattern(ref<str> pattern) noexcept(! rstd::panic_::can_unwind)
+    -> Result<Vec<RoutePart>, liserveto::RouteError> {
     using liserveto::RouteError;
     if (! pattern.starts_with("/"_str)) return Err(RouteError::InvalidPattern);
     Vec<RoutePart> parts;
@@ -261,7 +267,8 @@ auto route_precedence(const RegisteredRoute& left, const RegisteredRoute& right)
     return 0;
 }
 
-auto matching_shape(const RegisteredRoute& left, const RegisteredRoute& right) -> bool {
+auto matching_shape(const RegisteredRoute& left,
+                    const RegisteredRoute& right) noexcept(! rstd::panic_::can_unwind) -> bool {
     if (left.parts.len() != right.parts.len() || left.mounted.is_some() != right.mounted.is_some())
         return false;
     for (usize i {}; i < left.parts.len(); ++i) {
@@ -306,7 +313,8 @@ class Router {
     Option<Endpoint>     fallback_;
     RouterOptions        options_;
 
-    auto destination(const RegisteredRoute& route) const -> Result<Option<usize>, RouteError> {
+    auto destination(const RegisteredRoute& route) const noexcept(! rstd::panic_::can_unwind)
+        -> Result<Option<usize>, RouteError> {
         for (usize index {}; index < routes_.len(); ++index) {
             const auto& existing = routes_[index];
             if (! matching_shape(existing, route)) continue;
@@ -319,7 +327,8 @@ class Router {
         }
         return Ok(None<usize>());
     }
-    void add(RegisteredRoute route, Option<usize> destination) {
+    void add(RegisteredRoute route,
+             Option<usize>   destination) noexcept(! rstd::panic_::can_unwind) {
         if (destination) {
             auto& existing = routes_[*destination];
             existing.methods.append(rstd::move(route.methods));
@@ -328,7 +337,9 @@ class Router {
             routes_.push(rstd::move(route));
         }
     }
-    auto insert(ref<str> pattern, MethodRouter methods, Option<Endpoint> service)
+    auto insert(ref<str>         pattern,
+                MethodRouter     methods,
+                Option<Endpoint> service) noexcept(! rstd::panic_::can_unwind)
         -> Result<empty, RouteError> {
         if (methods.error_) return Err(*methods.error_);
         auto parsed = parse_route_pattern(pattern);
@@ -368,26 +379,32 @@ public:
     explicit Router(RouterOptions options): options_(options) {}
 
     // Finish registration before sharing the router between concurrent calls.
-    auto route(ref<str> pattern, MethodRouter methods) -> Result<empty, RouteError> {
+    auto route(ref<str> pattern, MethodRouter methods) noexcept(! rstd::panic_::can_unwind)
+        -> Result<empty, RouteError> {
         return insert(pattern, rstd::move(methods), None());
     }
-    auto route(lihttpto::Method method, ref<str> pattern, Endpoint endpoint)
+    auto route(lihttpto::Method method,
+               ref<str>         pattern,
+               Endpoint         endpoint) noexcept(! rstd::panic_::can_unwind)
         -> Result<empty, RouteError> {
         return route(pattern, on(rstd::move(method), rstd::move(endpoint)));
     }
-    auto get(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
+    auto get(ref<str> pattern, Endpoint endpoint) noexcept(! rstd::panic_::can_unwind)
+        -> Result<empty, RouteError> {
         return route(pattern, liserveto::get(rstd::move(endpoint)));
     }
-    auto post(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
+    auto post(ref<str> pattern, Endpoint endpoint) noexcept(! rstd::panic_::can_unwind)
+        -> Result<empty, RouteError> {
         return route(pattern, liserveto::post(rstd::move(endpoint)));
     }
-    auto mount(ref<str> pattern, Endpoint endpoint) -> Result<empty, RouteError> {
+    auto mount(ref<str> pattern, Endpoint endpoint) noexcept(! rstd::panic_::can_unwind)
+        -> Result<empty, RouteError> {
         return insert(pattern, MethodRouter {}, Some(rstd::move(endpoint)));
     }
     auto nest(ref<str> pattern, Router router) -> Result<empty, RouteError> {
         return mount(pattern, rstd::move(router).into_endpoint());
     }
-    auto merge(Router other) -> Result<empty, RouteError> {
+    auto merge(Router other) noexcept(! rstd::panic_::can_unwind) -> Result<empty, RouteError> {
         if (options_ != other.options_) return Err(RouteError::IncompatibleOptions);
         if (fallback_ && other.fallback_) return Err(RouteError::FallbackConflict);
 
@@ -402,8 +419,10 @@ public:
         if (other.fallback_) fallback_ = other.fallback_.take();
         return Ok(empty {});
     }
-    void fallback(Endpoint endpoint) { fallback_ = Some(rstd::move(endpoint)); }
-    void method_not_allowed_fallback(Endpoint endpoint) {
+    void fallback(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) {
+        fallback_ = Some(rstd::move(endpoint));
+    }
+    void method_not_allowed_fallback(Endpoint endpoint) noexcept(! rstd::panic_::can_unwind) {
         for (auto& route : routes_)
             if (! route.mounted && ! route.methods.fallback_)
                 route.methods.fallback_.insert(endpoint.clone());

@@ -21,18 +21,22 @@ export namespace liserveto
 class Shutdown {
     friend struct ServerAccess;
     Arc<ShutdownState> state_;
-    explicit Shutdown(Arc<ShutdownState> state): state_(rstd::move(state)) {}
+    explicit Shutdown(Arc<ShutdownState> state) noexcept: state_(rstd::move(state)) {}
 
 public:
     static auto make() -> Result<Shutdown, IoError> {
         return Ok(Shutdown { Arc<ShutdownState>::make() });
     }
-    auto clone() const -> Shutdown { return Shutdown { state_.clone() }; }
+    auto clone() const noexcept(noexcept(state_.clone())) -> Shutdown {
+        return Shutdown { state_.clone() };
+    }
     auto request_stop() const -> Result<empty, IoError> {
         state_->notification.finish(empty {});
         return Ok(empty {});
     }
-    auto requested() const -> bool { return state_->notification.value().is_some(); }
+    auto requested() const noexcept(noexcept(state_->notification.value().is_some())) -> bool {
+        return state_->notification.value().is_some();
+    }
     auto notified() const -> LifecycleWait<empty> { return state_->notification.wait(); }
 };
 } // namespace liserveto
